@@ -48,11 +48,6 @@ body {
   margin-top: 30px;
   margin-bottom: 40px;
 }
-button.dp__btn.dp--preset-range {
-  font-size: 14px;
-  text-decoration: underline;
-  font-weight: 500;
-}
 .dp__input {
   font-size: 14px !important;
   border: none !important;
@@ -102,6 +97,34 @@ h2.title-charts-container span {
   font-weight: 700;
   width: 90px;
 }
+.controls-row {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin: 4px 0 12px;
+}
+.aggregation-controls,
+.range-controls {
+  display: flex;
+  gap: 8px;
+}
+.aggregation-controls button,
+.range-controls button {
+  background: #ffffff;
+  border: 1px solid #d2d2d2;
+  color: #393939;
+  border-radius: 2px;
+  font-size: 13px;
+  padding: 4px 8px;
+  cursor: pointer;
+}
+.aggregation-controls button.active,
+.range-controls button.active {
+  background: #0169cc;
+  border-color: #0169cc;
+  color: #ffffff;
+}
 .prod-buttons button {
   background: #ffffff;
   margin-right: 11px;
@@ -114,9 +137,27 @@ h2.title-charts-container span {
   box-shadow: 8px 4px 0 0 #b6b1a0;
 }
 .chart-container {
-  margin-bottom: 20px;
-  padding-left: 15px;
+  padding-left: 0;
   display: flex;
+  align-items: flex-start;
+}
+.chart-left {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+.chart-left h3 {
+  width: auto;
+  min-width: 0;
+  padding-top: 0;
+  margin-bottom: 6px;
+}
+.chart-stack {
+  display: flex;
+  flex-direction: column;
+}
+.chart-canvas {
+  position: relative;
 }
 .warehouse-charts-wrapper h3 {
   font-size: 13px;
