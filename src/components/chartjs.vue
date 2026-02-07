@@ -29,7 +29,8 @@ const currentAvgPrice = ref(null);
 const currentAvgDiscount = ref(null);
 let mainChartInstance = null;
 let ordersChartInstance = null;
-const showPriceInfo = computed(() => warehouseId === 'all' && (!label || label === ''));
+const isMainAllChart = computed(() => warehouseId === 'all' && (!label || label === ''));
+const showPriceInfo = computed(() => isMainAllChart.value);
 const isEditingPrice = ref(false);
 const editPrice = ref(null);
 const editDiscount = ref(null);
@@ -72,6 +73,109 @@ const averageBy = (items, selector, {allowZero = true} = {}) => {
     count += 1;
   });
   return count ? sum / count : null;
+};
+const ALL_CHART_VISIBILITY_KEY = 'wb-front:all-chart:visibility';
+const PERSISTED_AXES = new Set([
+  'avgPriceAxis',
+  'openCardAxis',
+  'adsViewsAxis',
+  'viewToOrderAxis',
+  'buyoutsPercentAxis',
+  'turnoverAxis'
+]);
+const getStorage = () => {
+  if (typeof window === 'undefined') return null;
+  try {
+    return window.localStorage;
+  } catch (error) {
+    return null;
+  }
+};
+const getVisibilityKey = (dataset) => {
+  if (!dataset || !dataset.yAxisID) return null;
+  return PERSISTED_AXES.has(dataset.yAxisID) ? dataset.yAxisID : null;
+};
+const readStoredVisibility = () => {
+  const storage = getStorage();
+  if (!storage) return null;
+  const raw = storage.getItem(ALL_CHART_VISIBILITY_KEY);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object') {
+      if (parsed.hidden && typeof parsed.hidden === 'object') {
+        return parsed.hidden;
+      }
+      if (!parsed.version) {
+        return parsed;
+      }
+    }
+  } catch (error) {
+    return null;
+  }
+  return null;
+};
+const writeStoredVisibility = (hiddenMap) => {
+  const storage = getStorage();
+  if (!storage) return;
+  try {
+    storage.setItem(ALL_CHART_VISIBILITY_KEY, JSON.stringify({version: 1, hidden: hiddenMap}));
+  } catch (error) {
+    // noop
+  }
+};
+const clearStoredVisibility = () => {
+  const storage = getStorage();
+  if (!storage) return;
+  try {
+    storage.removeItem(ALL_CHART_VISIBILITY_KEY);
+  } catch (error) {
+    // noop
+  }
+};
+const applyStoredVisibility = (chart) => {
+  if (!chart) return;
+  const stored = readStoredVisibility();
+  if (!stored) return;
+  chart.data.datasets.forEach((dataset, index) => {
+    const key = getVisibilityKey(dataset);
+    if (!key) return;
+    if (Object.prototype.hasOwnProperty.call(stored, key)) {
+      chart.getDatasetMeta(index).hidden = stored[key];
+    } else {
+      chart.getDatasetMeta(index).hidden = null;
+    }
+  });
+  chart.update();
+};
+const persistVisibilityFromChart = (chart) => {
+  if (!chart || !isMainAllChart.value) return;
+  const hiddenMap = {};
+  chart.data.datasets.forEach((dataset, index) => {
+    const key = getVisibilityKey(dataset);
+    if (!key) return;
+    hiddenMap[key] = !chart.isDatasetVisible(index);
+  });
+  writeStoredVisibility(hiddenMap);
+};
+const resetAllChartVisibility = () => {
+  clearStoredVisibility();
+  if (!mainChartInstance || !isMainAllChart.value) return;
+  mainChartInstance.data.datasets.forEach((dataset, index) => {
+    const key = getVisibilityKey(dataset);
+    if (!key) return;
+    mainChartInstance.getDatasetMeta(index).hidden = null;
+  });
+  mainChartInstance.update();
+};
+const handleLegendClick = (event, legendItem, legend) => {
+  const defaultHandler = Chart.defaults?.plugins?.legend?.onClick;
+  if (typeof defaultHandler === 'function') {
+    defaultHandler.call(legend, event, legendItem, legend);
+  }
+  if (isMainAllChart.value) {
+    persistVisibilityFromChart(legend.chart);
+  }
 };
 const normalizeResponsePayload = (payload) => {
   if (typeof payload !== 'string') return payload;
@@ -744,7 +848,8 @@ const renderBarChart = (inventoryData) => {
       legend: {
         position: 'top',
         align: 'start',
-        parsing: false
+        parsing: false,
+        onClick: handleLegendClick
       },
       annotation: {
         annotations: annotations
@@ -865,6 +970,9 @@ const renderBarChart = (inventoryData) => {
     parsing: false,
     options: options
   });
+  if (isMainAllChart.value) {
+    applyStoredVisibility(mainChartInstance);
+  }
 
   renderOrdersChart(labelData, ordersByDate);
 };
@@ -961,9 +1069,24 @@ const renderOrdersChart = (labelData, ordersByDate) => {
 <template>
   <div class="chart-container">
     <div class="chart-left">
-      <h3 :style="{ textDecoration: /^(REZ|LIE|SOC)/.test(label) ? 'underline' : 'initial' }">{{ label }}</h3>
+      <div class="chart-header">
+        <h3 :style="{ textDecoration: /^(REZ|LIE|SOC)/.test(label) ? 'underline' : 'initial' }">{{ label }}</h3>
+      </div>
       <div class="chart-stack">
-        <div class="chart-wrap" style="width:50vw; height:24vh;">
+        <div class="chart-wrap chart-wrap--main" style="width:50vw; height:24vh;">
+          <button v-if="isMainAllChart" class="chart-reset" type="button" @click="resetAllChartVisibility"
+                  aria-label="Сбросить видимость графиков" title="Сбросить видимость графиков">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M3 12a9 9 0 0 1 15.3-6.36" fill="none" stroke="currentColor" stroke-width="2"
+                    stroke-linecap="round"/>
+              <path d="M19 3v5h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                    stroke-linejoin="round"/>
+              <path d="M21 12a9 9 0 0 1-15.3 6.36" fill="none" stroke="currentColor" stroke-width="2"
+                    stroke-linecap="round"/>
+              <path d="M5 21v-5h5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                    stroke-linejoin="round"/>
+            </svg>
+          </button>
           <canvas ref="barChartCanvas" class="chart-canvas chart-canvas--main"
                   :style="{ background: lastInventoryValue <= 10 ? '#ff00001a' : '' }"
                   style="width:100%; height:100%;"></canvas>
