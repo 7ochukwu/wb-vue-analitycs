@@ -1,6 +1,29 @@
 <template>
-  <div class="container">
+  <div v-if="!authChecked" class="auth-screen">
+    <div class="auth-card">Проверяем авторизацию...</div>
+  </div>
+  <div v-else-if="!isAuthenticated" class="auth-screen">
+    <form class="auth-card" @submit.prevent="handleLogin">
+      <h2>Вход</h2>
+      <label class="auth-field">
+        <span>Email</span>
+        <input v-model.trim="loginEmail" type="email" autocomplete="username" required />
+      </label>
+      <label class="auth-field">
+        <span>Пароль</span>
+        <input v-model="loginPassword" type="password" autocomplete="current-password" required />
+      </label>
+      <button class="auth-button" type="submit" :disabled="authLoading">
+        {{ authLoading ? 'Вход...' : 'Войти' }}
+      </button>
+      <p v-if="authError" class="auth-error">{{ authError }}</p>
+    </form>
+  </div>
+  <div v-else class="container">
     <div class="left-container">
+      <div class="auth-controls">
+        <button class="logout-btn" type="button" @click="handleLogout">Выйти</button>
+      </div>
       <div class="prod-btn-cont left-side-widgets">
         <h3>Остатки по складам</h3>
         <div class="prod-buttons">
@@ -51,23 +74,23 @@
           </div>
         </div>
         <!-- Передача параметров в chartjs.vue -->
-        <chartjs :productId="selectedProductId" :warehouseId="'all'" :aggregationMode="aggregationMode"
+        <chartjs :productId="selectedProductId" :nmId="selectedProductNmId" :warehouseId="'all'" :aggregationMode="aggregationMode"
                  :key="selectedProductId + '-' + startDate + '-' + endDate + '-' + aggregationMode" :label="''" :startDate="startDate"
                  :endDate="endDate"/>
-        <chartjs :productId="selectedProductId" :warehouseId="'48,45,54,96'" :aggregationMode="aggregationMode"
+        <chartjs :productId="selectedProductId" :nmId="selectedProductNmId" :warehouseId="'48,45,54,96'" :aggregationMode="aggregationMode"
                  :key="selectedProductId + '-' + startDate + '-' + endDate + '-' + aggregationMode" :label="'Центр'" :startDate="startDate"
                  :endDate="endDate"/>
-        <chartjs :productId="selectedProductId" :warehouseId="46" :aggregationMode="aggregationMode"
+        <chartjs :productId="selectedProductId" :nmId="selectedProductNmId" :warehouseId="46" :aggregationMode="aggregationMode"
                  :key="selectedProductId + '-' + startDate + '-' + endDate + '-' + aggregationMode" :label="'Казань'" :startDate="startDate"
                  :endDate="endDate"/>
-        <chartjs :productId="selectedProductId" :warehouseId="'43,49'" :aggregationMode="aggregationMode"
+        <chartjs :productId="selectedProductId" :nmId="selectedProductNmId" :warehouseId="'43,49'" :aggregationMode="aggregationMode"
                  :key="selectedProductId + '-' + startDate + '-' + endDate + '-' + aggregationMode" :label="'Юг'" :startDate="startDate"
                  :endDate="endDate"/>
       </div>
       <div v-else class="warehouse-charts-wrapper">
         <h2 class="title-charts-container">{{ selectedWarehouseTitle }}</h2>
         <chartjs v-for="product in products" :key="selectedProductIdWarehouses+ '-' + product.ProductID + '-' + selectedProductId + '-' + startDate + '-' + endDate + '-' + aggregationMode"
-                 :productId="product.ProductID" :warehouseId="selectedProductIdWarehouses" :aggregationMode="aggregationMode"
+                 :productId="product.ProductID" :nmId="product.nmID" :warehouseId="selectedProductIdWarehouses" :aggregationMode="aggregationMode"
                  :label="product.ProductName" :startDate="startDate" :endDate="endDate"/>
       </div>
     </div>
@@ -77,12 +100,12 @@
 </template>
 
 <script setup>
-import axios from 'axios';
-import { ref, onMounted, watch } from 'vue';
+import { ref, onMounted, watch, computed } from 'vue';
 import VueDatePicker from '@vuepic/vue-datepicker';
 import chartjs from './components/chartjs.vue';
 import '@vuepic/vue-datepicker/dist/main.css';
 import {subMonths, startOfDay, endOfDay,} from 'date-fns';
+import api from './api';
 
 const showCharts = ref(true); // Показывать ли диаграммы
 const selectedProductId = ref(51); // Изначальное значение ProductID
@@ -102,6 +125,14 @@ const rangePresets = [
   {label: '2 года', months: 24},
   {label: '3 года', months: 36}
 ];
+const selectedProduct = computed(() => products.value.find(product => product.ProductID === selectedProductId.value) || null);
+const selectedProductNmId = computed(() => selectedProduct.value?.nmID ?? null);
+const authChecked = ref(false);
+const isAuthenticated = ref(false);
+const authLoading = ref(false);
+const authError = ref('');
+const loginEmail = ref('');
+const loginPassword = ref('');
 
 const STORAGE_KEY = 'wb-front:selection';
 const selectedRangePreset = ref('');
@@ -154,13 +185,10 @@ const applySelection = (saved) => {
   }
 };
 
-// Выполнение запроса к серверу при монтировании компонента
-onMounted(() => {
-  axios.get('https://rest.well-good.ru/api/public/api/products')
+const loadProducts = () => {
+  api.get('/api/products')
       .then(response => {
-        // Фильтруем данные, исключая продукты из массива excludedProducts
         const filteredProducts = response.data.filter(product => !excludedProducts.includes(product.ProductName));
-        // Обновление данных о продуктах
         products.value = filteredProducts;
         if (savedSelection?.productId) {
           const matched = filteredProducts.find(p => p.ProductID === savedSelection.productId);
@@ -172,6 +200,54 @@ onMounted(() => {
       .catch(error => {
         console.error('Ошибка при получении данных о продуктах:', error);
       });
+};
+
+const checkAuth = async () => {
+  authChecked.value = false;
+  try {
+    await api.get('/api/user');
+    isAuthenticated.value = true;
+    loadProducts();
+  } catch (error) {
+    isAuthenticated.value = false;
+  } finally {
+    authChecked.value = true;
+  }
+};
+
+const handleLogin = async () => {
+  authLoading.value = true;
+  authError.value = '';
+  try {
+    await api.get('/sanctum/csrf-cookie');
+    await api.post('/login', {
+      email: loginEmail.value,
+      password: loginPassword.value
+    });
+    await api.get('/api/user');
+    isAuthenticated.value = true;
+    loginPassword.value = '';
+    loadProducts();
+  } catch (error) {
+    const status = error.response?.status;
+    authError.value = status === 422 ? 'Неверный email или пароль' : 'Не удалось войти';
+    isAuthenticated.value = false;
+  } finally {
+    authLoading.value = false;
+  }
+};
+
+const handleLogout = async () => {
+  try {
+    await api.post('/logout');
+  } catch (error) {
+    console.warn('Ошибка при выходе:', error);
+  }
+  isAuthenticated.value = false;
+};
+
+onMounted(() => {
+  checkAuth();
 });
 
 // Метод для изменения выбранного ProductID и обновления данных для всех диаграмм

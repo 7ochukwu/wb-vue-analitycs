@@ -2,6 +2,59 @@
 body {
   background: #ebebeb;
 }
+.auth-screen {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+.auth-card {
+  background: #ffffff;
+  border: 1px solid #d8d8d8;
+  border-radius: 6px;
+  padding: 18px 20px;
+  width: 100%;
+  max-width: 360px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.08);
+}
+.auth-card h2 {
+  margin: 0 0 12px;
+  font-size: 18px;
+}
+.auth-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 10px;
+  font-size: 12px;
+  color: #3b3b3b;
+}
+.auth-field input {
+  border: 1px solid #d2d2d2;
+  border-radius: 4px;
+  padding: 6px 8px;
+  font-size: 13px;
+}
+.auth-button {
+  margin-top: 6px;
+  background: #0169cc;
+  color: #ffffff;
+  border: none;
+  border-radius: 4px;
+  padding: 8px 12px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.auth-button:disabled {
+  opacity: 0.7;
+  cursor: default;
+}
+.auth-error {
+  margin-top: 8px;
+  color: #b00020;
+  font-size: 12px;
+}
 .container {
   display: flex;
   padding-left: 30px;
@@ -11,6 +64,20 @@ body {
 .left-container {
   width: 25%;
   padding-top: 50px;
+}
+.auth-controls {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 10px;
+}
+.logout-btn {
+  background: #ffffff;
+  border: 1px solid #d2d2d2;
+  color: #393939;
+  border-radius: 3px;
+  padding: 4px 8px;
+  font-size: 12px;
+  cursor: pointer;
 }
 
 .main-container {
@@ -188,6 +255,73 @@ h2.title-charts-container span {
 }
 .right-side-info {
   font-size: 12px;
+}
+.price-info {
+  margin-top: 4px;
+  margin-bottom: 6px;
+  color: #3b3b3b;
+}
+.price-line {
+  line-height: 1.2;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.price-edit {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  padding: 0;
+}
+.price-edit svg {
+  width: 14px;
+  height: 14px;
+  fill: #6677a6;
+}
+.price-editor {
+  margin-top: 6px;
+  padding: 6px 8px;
+  background: #ffffff;
+  border: 1px solid #d8d8d8;
+  border-radius: 4px;
+  max-width: 180px;
+}
+.price-editor-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.price-editor-row span {
+  font-size: 11px;
+  color: #5a5a5a;
+}
+.price-editor-row input {
+  width: 84px;
+  padding: 2px 4px;
+  font-size: 12px;
+  border: 1px solid #d2d2d2;
+  border-radius: 3px;
+}
+.price-editor-total {
+  font-size: 11px;
+  color: #333333;
+  margin-bottom: 6px;
+}
+.price-editor-apply {
+  background: #0169cc;
+  border: none;
+  color: #ffffff;
+  font-size: 11px;
+  padding: 4px 8px;
+  border-radius: 3px;
+  cursor: pointer;
 }
 .in_row {
   display: flex;

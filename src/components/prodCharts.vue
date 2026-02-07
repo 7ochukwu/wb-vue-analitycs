@@ -72,11 +72,11 @@
 </template>
 
 <script setup>
-import axios from 'axios';
 import {ref, onMounted} from 'vue';
 import VueDatePicker from '@vuepic/vue-datepicker';
 import chartjs from './components/chartjs.vue';
 import '@vuepic/vue-datepicker/dist/main.css';
+import api from '../api';
 import {
   subDays,
   startOfDay,
@@ -128,7 +128,7 @@ const products = ref([]);
 
 // Выполнение запроса к серверу при монтировании компонента
 onMounted(() => {
-  axios.get('http://127.0.0.1:8000/api/products')
+  api.get('/api/products')
       .then(response => {
         // Обновление данных о продуктах
         products.value = response.data;

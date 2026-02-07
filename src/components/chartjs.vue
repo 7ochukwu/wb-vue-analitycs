@@ -1,7 +1,7 @@
 <script setup>
-import {onMounted, defineProps, ref} from 'vue';
+import {onMounted, defineProps, ref, computed, watch} from 'vue';
 import Chart from 'chart.js/auto';
-import axios from 'axios';
+import api from '../api';
 import 'chartjs-adapter-date-fns';
 import {ru} from 'date-fns/locale';
 import annotationPlugin from 'chartjs-plugin-annotation';
@@ -9,12 +9,13 @@ Chart.register(annotationPlugin);
 
 const {
   productId,
+  nmId,
   warehouseId,
   label,
   startDate,
   endDate,
   aggregationMode
-} = defineProps(['productId', 'warehouseId', 'label', 'startDate', 'endDate', 'aggregationMode']);
+} = defineProps(['productId', 'nmId', 'warehouseId', 'label', 'startDate', 'endDate', 'aggregationMode']);
 
 const barChartCanvas = ref(null);
 const ordersChartCanvas = ref(null);
@@ -23,11 +24,110 @@ const quantityDiff = ref(0);
 const stocks = ref([]);
 const inTransits = ref([]);
 const agentsData = ref([]);
+const currentAvgBasePrice = ref(null);
+const currentAvgPrice = ref(null);
+const currentAvgDiscount = ref(null);
 let mainChartInstance = null;
 let ordersChartInstance = null;
+const showPriceInfo = computed(() => warehouseId === 'all' && (!label || label === ''));
+const isEditingPrice = ref(false);
+const editPrice = ref(null);
+const editDiscount = ref(null);
+const priceUpdateApiKey = import.meta.env.VITE_PRICE_UPDATE_API_KEY;
+const editDiscountedPrice = computed(() => {
+  const price = Number(editPrice.value);
+  if (!Number.isFinite(price)) return null;
+  const discount = Number(editDiscount.value);
+  const safeDiscount = Number.isFinite(discount) ? discount : 0;
+  return price * (1 - safeDiscount / 100);
+});
 const toNumber = (value) => {
   const num = Number(value);
   return Number.isFinite(num) ? num : 0;
+};
+const toNumberOrNull = (value) => {
+  const num = Number(value);
+  return Number.isFinite(num) ? num : null;
+};
+const formatNumber = (value, digits = 0) => {
+  if (value === null || value === undefined || Number.isNaN(value)) {
+    return '—';
+  }
+  return Number(value).toLocaleString('ru-RU', {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits
+  });
+};
+const averageBy = (items, selector, {allowZero = true} = {}) => {
+  let sum = 0;
+  let count = 0;
+  items.forEach(item => {
+    const value = selector(item);
+    if (value === null || value === undefined || Number.isNaN(value)) return;
+    if (!allowZero && value <= 0) return;
+    sum += value;
+    count += 1;
+  });
+  return count ? sum / count : null;
+};
+const openPriceEditor = () => {
+  isEditingPrice.value = !isEditingPrice.value;
+  if (isEditingPrice.value) {
+    editPrice.value = currentAvgBasePrice.value ?? null;
+    editDiscount.value = currentAvgDiscount.value ?? null;
+  }
+};
+const applyPriceChange = async () => {
+  const nextDiscounted = Number(editDiscountedPrice.value);
+  const currentDiscounted = Number(currentAvgPrice.value);
+  const comparableCurrent = Number.isFinite(currentDiscounted) ? Math.round(currentDiscounted) : null;
+  const comparableNext = Number.isFinite(nextDiscounted) ? Math.round(nextDiscounted) : null;
+  if (comparableNext === null) {
+    isEditingPrice.value = false;
+    return;
+  }
+  if (comparableCurrent !== null && comparableNext === comparableCurrent) {
+    isEditingPrice.value = false;
+    return;
+  }
+  if (!nmId) {
+    console.warn('Не найден nmID для товара');
+    isEditingPrice.value = false;
+    return;
+  }
+  const priceValue = Number(editPrice.value);
+  const discountValue = Number(editDiscount.value);
+  if (!Number.isFinite(priceValue) || !Number.isFinite(discountValue)) {
+    console.warn('Некорректные значения цены или скидки');
+    isEditingPrice.value = false;
+    return;
+  }
+  if (!priceUpdateApiKey) {
+    console.warn('Не задан VITE_PRICE_UPDATE_API_KEY');
+    isEditingPrice.value = false;
+    return;
+  }
+  const payload = {
+    nmID: Number(nmId),
+    price: Math.round(priceValue),
+    discount: Math.round(discountValue)
+  };
+  if (!priceUpdateApiKey) {
+    console.warn('Не задан VITE_PRICE_UPDATE_API_KEY');
+    isEditingPrice.value = false;
+    return;
+  }
+  try {
+    await api.post('/api/price-update', payload, {
+      headers: {
+        'X-API-KEY': priceUpdateApiKey
+      }
+    });
+    console.log('Price change', payload);
+  } catch (error) {
+    console.error('Ошибка при обновлении цены WB:', error);
+  }
+  isEditingPrice.value = false;
 };
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -152,13 +252,23 @@ onMounted(() => {
 });
 
 const fetchInventoryData = () => {
-  axios.get(`https://rest.well-good.ru/api/public/api/inventory?ProductID=${productId}&WarehouseID=${warehouseId}&startDate=${startDate}&endDate=${endDate}`)
+  api.get(`/api/inventory?ProductID=${productId}&WarehouseID=${warehouseId}&startDate=${startDate}&endDate=${endDate}`)
       .then((response) => {
-        const inventoryData = response.data.map(item => ({
+        const inventoryData = response.data.map(item => {
+          const avgPrice = toNumberOrNull(item.AvgPrice);
+          const avgDiscount = toNumberOrNull(item.AvgDiscount);
+          const safeDiscount = avgDiscount ?? 0;
+          const discountedPrice = avgPrice !== null
+            ? avgPrice * (1 - safeDiscount / 100)
+            : null;
+          return {
           date: item.InventoryDate,
           turnover: toNumber(item.Turnover),
           quantity: toNumber(item.Quantity),
-          realPrice: Math.round(toNumber(item.AvgPrice) * (1 - toNumber(item.AvgDiscount) / 100)),
+          avgPrice,
+          avgDiscount,
+          discountedPrice,
+          realPrice: avgPrice !== null ? Math.round(avgPrice * (1 - safeDiscount / 100)) : 0,
           openCardCount: toNumber(item.openCardCount ?? item.OpenCardCount),
           adsViews: toNumber(item.adsViews ?? item.AdsViews),
           viewToOrder: toNumber(item.ViewToOrder ?? item.viewToOrder),
@@ -167,7 +277,8 @@ const fetchInventoryData = () => {
           warehouseName: item.WarehouseName,
           dataFromAgents: Array.isArray(item.DataFromAgents) ? item.DataFromAgents : [],
           orders: toNumber(item.Orders), // Присваиваем 0, если Orders равен null/NaN
-        }));
+        };
+        });
 
         const groupedInventoryData = aggregateInventoryData(inventoryData, aggregationMode);
 
@@ -203,13 +314,16 @@ const fetchInventoryData = () => {
 
         lastInventoryValue.value = lastInventoryTotal;
         quantityDiff.value = inventoryDifference;
+        currentAvgBasePrice.value = averageBy(latestData, item => item.avgPrice, {allowZero: true});
+        currentAvgPrice.value = averageBy(latestData, item => item.discountedPrice, {allowZero: true});
+        currentAvgDiscount.value = averageBy(latestData, item => item.avgDiscount, {allowZero: true});
 
       })
       .catch((error) => {
         console.error('Ошибка при получении данных о запасах:', error);
       });
   if (warehouseId === 'all') {
-    axios.get(`https://rest.well-good.ru/api/public/api/inventory?ProductID=${productId}&WarehouseID=home&startDate=${startDate}`)
+    api.get(`/api/inventory?ProductID=${productId}&WarehouseID=home&startDate=${startDate}`)
         .then(response => {
           const latestEntries = {};
           response.data.forEach(item => {
@@ -235,6 +349,12 @@ const fetchInventoryData = () => {
   }
 };
 
+watch([currentAvgBasePrice, currentAvgDiscount], () => {
+  if (!isEditingPrice.value) {
+    editPrice.value = currentAvgBasePrice.value ?? null;
+    editDiscount.value = currentAvgDiscount.value ?? null;
+  }
+});
 
 const renderBarChart = (inventoryData) => {
   const canvas = barChartCanvas.value;
@@ -671,6 +791,9 @@ const renderOrdersChart = (labelData, ordersByDate) => {
         display: true,
         type: 'time',
         parsing: false,
+        ticks: {
+          display: false
+        },
         adapters: {
           date: {
             locale: ru
@@ -746,6 +869,32 @@ const renderOrdersChart = (labelData, ordersByDate) => {
       <!-- Отображение информации о перемещениях только для последней даты -->
       <div class="home-stocks" v-for="agent in agentsData" :key="agent.FromWarehouseName">
         <p>{{ agent.QuantityFrom }} ← {{ agent.FromWarehouseName }}</p>
+      </div>
+      <div v-if="showPriceInfo" class="price-info">
+        <div class="price-line">
+          Цена {{ formatNumber(currentAvgPrice, 0) }}
+          <button class="price-edit" type="button" @click="openPriceEditor" aria-label="Изменить цену и скидку">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M3 17.25V21h3.75L19.81 7.94l-3.75-3.75L3 17.25z"></path>
+              <path d="M20.71 6.04a1.003 1.003 0 0 0 0-1.42L19.37 3.29a1.003 1.003 0 0 0-1.42 0l-1.13 1.13 3.75 3.75 1.14-1.13z"></path>
+            </svg>
+          </button>
+        </div>
+        <div class="price-line">
+          Скидка {{ formatNumber(currentAvgDiscount, 0) }}%
+        </div>
+      </div>
+      <div v-if="showPriceInfo && isEditingPrice" class="price-editor">
+        <div class="price-editor-total">Цена со скидкой {{ formatNumber(editDiscountedPrice, 0) }}</div>
+        <label class="price-editor-row">
+          <span>Цена</span>
+          <input v-model.number="editPrice" type="number" inputmode="decimal" placeholder="Цена" />
+        </label>
+        <label class="price-editor-row">
+          <span>Скидка, %</span>
+          <input v-model.number="editDiscount" type="number" inputmode="decimal" placeholder="Скидка" />
+        </label>
+        <button class="price-editor-apply" type="button" @click="applyPriceChange">Принять</button>
       </div>
 
     </div>
