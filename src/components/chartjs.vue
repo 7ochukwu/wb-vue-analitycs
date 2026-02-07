@@ -33,7 +33,10 @@ const showPriceInfo = computed(() => warehouseId === 'all' && (!label || label =
 const isEditingPrice = ref(false);
 const editPrice = ref(null);
 const editDiscount = ref(null);
+const priceUpdateState = ref('idle');
+const priceUpdateMessage = ref('');
 const priceUpdateApiKey = import.meta.env.VITE_PRICE_UPDATE_API_KEY;
+const scriptUpdateToken = import.meta.env.VITE_SCRIPT_TOKEN;
 const editDiscountedPrice = computed(() => {
   const price = Number(editPrice.value);
   if (!Number.isFinite(price)) return null;
@@ -70,6 +73,100 @@ const averageBy = (items, selector, {allowZero = true} = {}) => {
   });
   return count ? sum / count : null;
 };
+const normalizeResponsePayload = (payload) => {
+  if (typeof payload !== 'string') return payload;
+  try {
+    return JSON.parse(payload);
+  } catch (error) {
+    return {raw: payload};
+  }
+};
+const toMessage = (value) => {
+  if (!value) return '';
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) {
+    return value.map(item => toMessage(item)).filter(Boolean).join(', ');
+  }
+  if (typeof value === 'object') {
+    if (value.message) return value.message;
+    const nested = Object.values(value).map(item => toMessage(item)).filter(Boolean);
+    if (nested.length) return nested.join(', ');
+    try {
+      return JSON.stringify(value);
+    } catch (error) {
+      return '';
+    }
+  }
+  return String(value);
+};
+const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+const extractErrorMessage = (payload) => {
+  if (!payload || typeof payload !== 'object') return '';
+  return toMessage(payload.error) || toMessage(payload.errors);
+};
+const interpretPriceUpdateResponse = (response) => {
+  const status = response?.status;
+  const statusOk = Number.isFinite(status) ? status >= 200 && status < 300 : false;
+  const payload = normalizeResponsePayload(response?.data);
+  const errorMessage = extractErrorMessage(payload);
+  if (!statusOk) {
+    return {
+      ok: false,
+      message: errorMessage || payload?.message || (status ? `Ошибка ${status}` : 'Ошибка обновления цены')
+    };
+  }
+  if (errorMessage) {
+    return {ok: false, message: errorMessage};
+  }
+  return {ok: true, message: payload?.message || 'Цена обновлена'};
+};
+const interpretScriptResponse = (response) => {
+  const status = response?.status;
+  const statusOk = Number.isFinite(status) ? status >= 200 && status < 300 : false;
+  const payload = normalizeResponsePayload(response?.data);
+  const errorMessage = extractErrorMessage(payload);
+  if (!statusOk) {
+    return {
+      ok: false,
+      message: errorMessage || payload?.message || (status ? `Ошибка ${status}` : 'Ошибка обновления БД')
+    };
+  }
+  if (errorMessage) {
+    return {ok: false, message: errorMessage};
+  }
+  return {ok: true, message: payload?.message || 'БД обновлена'};
+};
+const setPriceUpdateState = (state, message = '') => {
+  priceUpdateState.value = state;
+  priceUpdateMessage.value = message;
+};
+const priceStatusTitle = computed(() => {
+  if (priceUpdateState.value === 'loading') return priceUpdateMessage.value || 'Обновление цены...';
+  if (priceUpdateState.value === 'sync') return priceUpdateMessage.value || 'Обновление БД...';
+  if (priceUpdateState.value === 'success') return priceUpdateMessage.value || 'Цена обновлена';
+  if (priceUpdateState.value === 'error') return priceUpdateMessage.value || 'Цена не изменена';
+  return '';
+});
+const triggerWarehouseSync = async () => {
+  if (!scriptUpdateToken) {
+    return {ok: false, message: 'Не задан VITE_SCRIPT_TOKEN'};
+  }
+  try {
+    const response = await api.get('/api/scripts/WB/UpdataWarehousesData.php', {
+      headers: {
+        'X-Script-Token': scriptUpdateToken
+      }
+    });
+    return interpretScriptResponse(response);
+  } catch (error) {
+    const payload = normalizeResponsePayload(error?.response?.data);
+    const responseMessage = extractErrorMessage(payload) || payload?.message;
+    return {
+      ok: false,
+      message: responseMessage || error?.message || 'Ошибка обновления БД'
+    };
+  }
+};
 const openPriceEditor = () => {
   isEditingPrice.value = !isEditingPrice.value;
   if (isEditingPrice.value) {
@@ -83,15 +180,18 @@ const applyPriceChange = async () => {
   const comparableCurrent = Number.isFinite(currentDiscounted) ? Math.round(currentDiscounted) : null;
   const comparableNext = Number.isFinite(nextDiscounted) ? Math.round(nextDiscounted) : null;
   if (comparableNext === null) {
+    setPriceUpdateState('error', 'Некорректная цена');
     isEditingPrice.value = false;
     return;
   }
   if (comparableCurrent !== null && comparableNext === comparableCurrent) {
+    setPriceUpdateState('error', 'Цена не изменилась');
     isEditingPrice.value = false;
     return;
   }
   if (!nmId) {
     console.warn('Не найден nmID для товара');
+    setPriceUpdateState('error', 'Не найден nmID для товара');
     isEditingPrice.value = false;
     return;
   }
@@ -99,11 +199,13 @@ const applyPriceChange = async () => {
   const discountValue = Number(editDiscount.value);
   if (!Number.isFinite(priceValue) || !Number.isFinite(discountValue)) {
     console.warn('Некорректные значения цены или скидки');
+    setPriceUpdateState('error', 'Некорректные значения цены или скидки');
     isEditingPrice.value = false;
     return;
   }
   if (!priceUpdateApiKey) {
     console.warn('Не задан VITE_PRICE_UPDATE_API_KEY');
+    setPriceUpdateState('error', 'Не задан VITE_PRICE_UPDATE_API_KEY');
     isEditingPrice.value = false;
     return;
   }
@@ -114,20 +216,44 @@ const applyPriceChange = async () => {
   };
   if (!priceUpdateApiKey) {
     console.warn('Не задан VITE_PRICE_UPDATE_API_KEY');
+    setPriceUpdateState('error', 'Не задан VITE_PRICE_UPDATE_API_KEY');
     isEditingPrice.value = false;
     return;
   }
+  setPriceUpdateState('loading', 'Обновление цены...');
+  isEditingPrice.value = false;
   try {
-    await api.post('/api/price-update', payload, {
+    const response = await api.post('/api/price-update', payload, {
       headers: {
         'X-API-KEY': priceUpdateApiKey
       }
     });
+    const result = interpretPriceUpdateResponse(response);
+    if (result.ok) {
+      setPriceUpdateState('sync', 'Обновление БД через 4 сек...');
+      await sleep(4000);
+      setPriceUpdateState('sync', 'Обновляем БД...');
+      const syncResult = await triggerWarehouseSync();
+      if (syncResult.ok) {
+        setPriceUpdateState('success', syncResult.message ? `Цена обновлена. ${syncResult.message}` : 'Цена обновлена');
+        if (warehouseId === 'all') {
+          setTimeout(() => {
+            fetchInventoryData();
+          }, 1000);
+        }
+      } else {
+        setPriceUpdateState('error', syncResult.message || 'Цена обновлена, но БД не обновилась');
+      }
+    } else {
+      setPriceUpdateState('error', result.message);
+    }
     console.log('Price change', payload);
   } catch (error) {
+    const payload = normalizeResponsePayload(error?.response?.data);
+    const responseMessage = extractErrorMessage(payload) || payload?.message;
+    setPriceUpdateState('error', responseMessage || error?.message || 'Ошибка обновления цены');
     console.error('Ошибка при обновлении цены WB:', error);
   }
-  isEditingPrice.value = false;
 };
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -251,101 +377,99 @@ onMounted(() => {
   fetchInventoryData();
 });
 
-const fetchInventoryData = () => {
-  api.get(`/api/inventory?ProductID=${productId}&WarehouseID=${warehouseId}&startDate=${startDate}&endDate=${endDate}`)
-      .then((response) => {
-        const inventoryData = response.data.map(item => {
-          const avgPrice = toNumberOrNull(item.AvgPrice);
-          const avgDiscount = toNumberOrNull(item.AvgDiscount);
-          const safeDiscount = avgDiscount ?? 0;
-          const discountedPrice = avgPrice !== null
-            ? avgPrice * (1 - safeDiscount / 100)
-            : null;
-          return {
-          date: item.InventoryDate,
-          turnover: toNumber(item.Turnover),
-          quantity: toNumber(item.Quantity),
-          avgPrice,
-          avgDiscount,
-          discountedPrice,
-          realPrice: avgPrice !== null ? Math.round(avgPrice * (1 - safeDiscount / 100)) : 0,
-          openCardCount: toNumber(item.openCardCount ?? item.OpenCardCount),
-          adsViews: toNumber(item.adsViews ?? item.AdsViews),
-          viewToOrder: toNumber(item.ViewToOrder ?? item.viewToOrder),
-          buyoutsPercent: toNumber(item.buyoutsPercent ?? item.BuyoutsPercent),
-          warehouse: item.WarehouseID,
-          warehouseName: item.WarehouseName,
-          dataFromAgents: Array.isArray(item.DataFromAgents) ? item.DataFromAgents : [],
-          orders: toNumber(item.Orders), // Присваиваем 0, если Orders равен null/NaN
-        };
-        });
+const fetchInventoryData = async () => {
+  try {
+    const response = await api.get(`/api/inventory?ProductID=${productId}&WarehouseID=${warehouseId}&startDate=${startDate}&endDate=${endDate}`);
+    const inventoryData = response.data.map(item => {
+      const avgPrice = toNumberOrNull(item.AvgPrice);
+      const avgDiscount = toNumberOrNull(item.AvgDiscount);
+      const safeDiscount = avgDiscount ?? 0;
+      const discountedPrice = avgPrice !== null
+        ? avgPrice * (1 - safeDiscount / 100)
+        : null;
+      return {
+        date: item.InventoryDate,
+        turnover: toNumber(item.Turnover),
+        quantity: toNumber(item.Quantity),
+        avgPrice,
+        avgDiscount,
+        discountedPrice,
+        realPrice: avgPrice !== null ? Math.round(avgPrice * (1 - safeDiscount / 100)) : 0,
+        openCardCount: toNumber(item.openCardCount ?? item.OpenCardCount),
+        adsViews: toNumber(item.adsViews ?? item.AdsViews),
+        viewToOrder: toNumber(item.ViewToOrder ?? item.viewToOrder),
+        buyoutsPercent: toNumber(item.buyoutsPercent ?? item.BuyoutsPercent),
+        warehouse: item.WarehouseID,
+        warehouseName: item.WarehouseName,
+        dataFromAgents: Array.isArray(item.DataFromAgents) ? item.DataFromAgents : [],
+        orders: toNumber(item.Orders), // Присваиваем 0, если Orders равен null/NaN
+      };
+    });
 
-        const groupedInventoryData = aggregateInventoryData(inventoryData, aggregationMode);
+    const groupedInventoryData = aggregateInventoryData(inventoryData, aggregationMode);
 
-        // Обновленный вызов renderBarChart
-        renderBarChart(groupedInventoryData);
+    // Обновленный вызов renderBarChart
+    renderBarChart(groupedInventoryData);
 
-        // Остальной код без изменений
-        const groupedByDate = inventoryData.reduce((acc, item) => {
-          acc[item.date] = acc[item.date] || [];
-          acc[item.date].push(item);
-          return acc;
-        }, {});
+    // Остальной код без изменений
+    const groupedByDate = inventoryData.reduce((acc, item) => {
+      acc[item.date] = acc[item.date] || [];
+      acc[item.date].push(item);
+      return acc;
+    }, {});
 
-        const sumByDate = {};
-        Object.keys(groupedByDate).forEach(date => {
-          sumByDate[date] = groupedByDate[date].reduce((sum, item) => sum + parseInt(item.quantity, 10), 0);
-        });
+    const sumByDate = {};
+    Object.keys(groupedByDate).forEach(date => {
+      sumByDate[date] = groupedByDate[date].reduce((sum, item) => sum + parseInt(item.quantity, 10), 0);
+    });
 
-        const sortedDates = Object.keys(sumByDate).sort();
-        const lastDate = sortedDates.pop();
-        const previousDate = sortedDates.pop();
+    const sortedDates = Object.keys(sumByDate).sort();
+    const lastDate = sortedDates.pop();
+    const previousDate = sortedDates.pop();
 
-        const lastInventoryTotal = sumByDate[lastDate] || 0;
-        const previousInventoryTotal = sumByDate[previousDate] || 0;
+    const lastInventoryTotal = sumByDate[lastDate] || 0;
+    const previousInventoryTotal = sumByDate[previousDate] || 0;
 
-        const inventoryDifference = lastInventoryTotal - previousInventoryTotal;
+    const inventoryDifference = lastInventoryTotal - previousInventoryTotal;
 
-        const latestDate = inventoryData.reduce((latest, item) => item.date > latest ? item.date : latest, inventoryData[0].date);
+    const latestDate = inventoryData.reduce((latest, item) => item.date > latest ? item.date : latest, inventoryData[0].date);
 
-        const latestData = inventoryData.filter(item => item.date === latestDate);
+    const latestData = inventoryData.filter(item => item.date === latestDate);
 
-        agentsData.value = latestData.map(data => data.dataFromAgents).flat();
+    agentsData.value = latestData.map(data => data.dataFromAgents).flat();
 
-        lastInventoryValue.value = lastInventoryTotal;
-        quantityDiff.value = inventoryDifference;
-        currentAvgBasePrice.value = averageBy(latestData, item => item.avgPrice, {allowZero: true});
-        currentAvgPrice.value = averageBy(latestData, item => item.discountedPrice, {allowZero: true});
-        currentAvgDiscount.value = averageBy(latestData, item => item.avgDiscount, {allowZero: true});
+    lastInventoryValue.value = lastInventoryTotal;
+    quantityDiff.value = inventoryDifference;
+    currentAvgBasePrice.value = averageBy(latestData, item => item.avgPrice, {allowZero: true});
+    currentAvgPrice.value = averageBy(latestData, item => item.discountedPrice, {allowZero: true});
+    currentAvgDiscount.value = averageBy(latestData, item => item.avgDiscount, {allowZero: true});
+  } catch (error) {
+    console.error('Ошибка при получении данных о запасах:', error);
+  }
 
-      })
-      .catch((error) => {
-        console.error('Ошибка при получении данных о запасах:', error);
-      });
   if (warehouseId === 'all') {
-    api.get(`/api/inventory?ProductID=${productId}&WarehouseID=home&startDate=${startDate}`)
-        .then(response => {
-          const latestEntries = {};
-          response.data.forEach(item => {
-            if (!latestEntries[item.WarehouseName] || new Date(item.InventoryDate) > new Date(latestEntries[item.WarehouseName].date)) {
-              latestEntries[item.WarehouseName] = {
-                date: item.InventoryDate,
-                warehouse: item.WarehouseName,
-                stock: item.stock,
-                inTransit: item.inTransit
-              };
-            }
-          });
-          if (Object.keys(latestEntries).length > 0) {
-            stocks.value = Object.values(latestEntries);
-            inTransits.value = Object.values(latestEntries);
-          } else {
-            console.warn('Данные о запасах на складах не получены.');
-          }
-        })
-        .catch(error => {
-          console.error('Ошибка при получении данных о stock и inTransit:', error);
-        });
+    try {
+      const response = await api.get(`/api/inventory?ProductID=${productId}&WarehouseID=home&startDate=${startDate}`);
+      const latestEntries = {};
+      response.data.forEach(item => {
+        if (!latestEntries[item.WarehouseName] || new Date(item.InventoryDate) > new Date(latestEntries[item.WarehouseName].date)) {
+          latestEntries[item.WarehouseName] = {
+            date: item.InventoryDate,
+            warehouse: item.WarehouseName,
+            stock: item.stock,
+            inTransit: item.inTransit
+          };
+        }
+      });
+      if (Object.keys(latestEntries).length > 0) {
+        stocks.value = Object.values(latestEntries);
+        inTransits.value = Object.values(latestEntries);
+      } else {
+        console.warn('Данные о запасах на складах не получены.');
+      }
+    } catch (error) {
+      console.error('Ошибка при получении данных о stock и inTransit:', error);
+    }
   }
 };
 
@@ -873,12 +997,37 @@ const renderOrdersChart = (labelData, ordersByDate) => {
       <div v-if="showPriceInfo" class="price-info">
         <div class="price-line">
           Цена {{ formatNumber(currentAvgPrice, 0) }}
-          <button class="price-edit" type="button" @click="openPriceEditor" aria-label="Изменить цену и скидку">
+          <button class="price-edit" type="button" @click="openPriceEditor" :disabled="priceUpdateState === 'loading'"
+                  aria-label="Изменить цену и скидку">
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <path d="M3 17.25V21h3.75L19.81 7.94l-3.75-3.75L3 17.25z"></path>
               <path d="M20.71 6.04a1.003 1.003 0 0 0 0-1.42L19.37 3.29a1.003 1.003 0 0 0-1.42 0l-1.13 1.13 3.75 3.75 1.14-1.13z"></path>
             </svg>
           </button>
+          <span v-if="priceUpdateState !== 'idle'" class="price-status" :class="`price-status--${priceUpdateState}`"
+                :title="priceStatusTitle">
+            <svg v-if="priceUpdateState === 'loading'" class="price-spinner" viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2" opacity="0.25"/>
+              <path d="M12 3a9 9 0 0 1 9 9" fill="none" stroke="currentColor" stroke-width="2"
+                    stroke-linecap="round"/>
+            </svg>
+            <svg v-else-if="priceUpdateState === 'sync'" class="price-sync" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M4 12a8 8 0 0 1 13.66-5.66" fill="none" stroke="currentColor" stroke-width="2"
+                    stroke-linecap="round"/>
+              <path d="M18 4v5h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                    stroke-linejoin="round"/>
+              <path d="M20 12a8 8 0 0 1-13.66 5.66" fill="none" stroke="currentColor" stroke-width="2"
+                    stroke-linecap="round"/>
+              <path d="M6 20v-5h5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                    stroke-linejoin="round"/>
+            </svg>
+            <svg v-else-if="priceUpdateState === 'success'" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M9.2 16.2 5.5 12.5l-1.4 1.4 5.1 5.1 10.2-10.2-1.4-1.4z"></path>
+            </svg>
+            <svg v-else viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 3.5 4.5 20.5h15L12 3.5zm1 12h-2v-4h2v4zm0 4h-2v-2h2v2z"></path>
+            </svg>
+          </span>
         </div>
         <div class="price-line">
           Скидка {{ formatNumber(currentAvgDiscount, 0) }}%

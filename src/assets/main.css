@@ -278,10 +278,65 @@ h2.title-charts-container span {
   cursor: pointer;
   padding: 0;
 }
+.price-edit:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
 .price-edit svg {
   width: 14px;
   height: 14px;
   fill: #6677a6;
+}
+.price-status {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+}
+.price-status svg {
+  width: 14px;
+  height: 14px;
+}
+.price-status--loading {
+  color: #6677a6;
+}
+.price-status--sync {
+  color: #4473c5;
+}
+.price-status--success {
+  color: #1f8b4c;
+}
+.price-status--error {
+  color: #d64545;
+}
+.price-status--success svg,
+.price-status--error svg {
+  fill: currentColor;
+}
+.price-status--loading svg {
+  stroke: currentColor;
+  fill: none;
+}
+.price-status--sync svg {
+  stroke: currentColor;
+  fill: none;
+}
+.price-spinner {
+  animation: price-spin 0.8s linear infinite;
+  transform-origin: 50% 50%;
+}
+.price-sync {
+  animation: price-spin 1.1s linear infinite;
+  transform-origin: 50% 50%;
+}
+@keyframes price-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
 }
 .price-editor {
   margin-top: 6px;
