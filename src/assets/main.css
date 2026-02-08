@@ -328,6 +328,29 @@ h2.title-charts-container span {
 .analytics-table td.num {
   text-align: right;
 }
+.analytics-sort {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+.analytics-sort--num {
+  justify-content: flex-end;
+  width: 100%;
+}
+.analytics-sort-indicator {
+  width: 12px;
+  text-align: center;
+  color: #0169cc;
+  font-size: 11px;
+  line-height: 1;
+}
 .inventory-value span {
   font-size: 9px;
   position: relative;

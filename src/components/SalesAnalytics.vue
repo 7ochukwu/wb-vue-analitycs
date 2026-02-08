@@ -18,18 +18,38 @@
     <table v-else-if="rows.length" class="analytics-table">
       <thead>
       <tr>
-        <th>Товар</th>
-        <th class="num">Сумма</th>
-        <th class="num">Заказы</th>
-        <th class="num">Ср. цена</th>
+        <th>
+          <button class="analytics-sort" type="button" @click="toggleSort('vendorCode')">
+            Товар
+            <span class="analytics-sort-indicator">{{ getSortIndicator('vendorCode') }}</span>
+          </button>
+        </th>
+        <th class="num">
+          <button class="analytics-sort analytics-sort--num" type="button" @click="toggleSort('orderSum')">
+            Сумма
+            <span class="analytics-sort-indicator">{{ getSortIndicator('orderSum') }}</span>
+          </button>
+        </th>
+        <th class="num">
+          <button class="analytics-sort analytics-sort--num" type="button" @click="toggleSort('Orders')">
+            Заказы
+            <span class="analytics-sort-indicator">{{ getSortIndicator('Orders') }}</span>
+          </button>
+        </th>
+        <th class="num">
+          <button class="analytics-sort analytics-sort--num" type="button" @click="toggleSort('avgPrice')">
+            Ср. цена
+            <span class="analytics-sort-indicator">{{ getSortIndicator('avgPrice') }}</span>
+          </button>
+        </th>
       </tr>
       </thead>
       <tbody>
-      <tr v-for="row in rows" :key="row.vendorCode">
+      <tr v-for="row in sortedRows" :key="row.vendorCode">
         <td>{{ row.vendorCode }}</td>
-        <td class="num">{{ formatNumber(row.orderSum) }}</td>
-        <td class="num">{{ formatNumber(row.Orders) }}</td>
-        <td class="num">{{ formatNumber(row.avgPrice) }}</td>
+        <td class="num">{{ formatNumber(row.orderSum) }} ₽</td>
+        <td class="num">{{ formatNumber(row.Orders) }} шт</td>
+        <td class="num">{{ formatNumber(row.avgPrice) }} ₽</td>
       </tr>
       </tbody>
     </table>
@@ -93,11 +113,46 @@ const aggregateOrdersByProduct = (data) => {
       avgPrice: agg.OrdersSum ? agg.orderSum / agg.OrdersSum : 0
     });
   });
-  groupedData.sort((a, b) => b.Orders - a.Orders || a.vendorCode.localeCompare(b.vendorCode));
   return groupedData;
 };
 
 const rows = computed(() => aggregateOrdersByProduct(ordersByProduct.value));
+const sortKey = ref('orderSum');
+const sortDir = ref('desc');
+
+const compareValues = (a, b) => {
+  if (sortKey.value === 'vendorCode') {
+    return String(a.vendorCode ?? '').localeCompare(String(b.vendorCode ?? ''), 'ru');
+  }
+  const aValue = toNumber(a[sortKey.value]);
+  const bValue = toNumber(b[sortKey.value]);
+  return aValue - bValue;
+};
+
+const sortedRows = computed(() => {
+  const dir = sortDir.value === 'asc' ? 1 : -1;
+  return [...rows.value].sort((a, b) => {
+    const primary = compareValues(a, b) * dir;
+    if (primary !== 0) return primary;
+    return String(a.vendorCode ?? '').localeCompare(String(b.vendorCode ?? ''), 'ru');
+  });
+});
+
+const getDefaultDirForKey = (key) => (key === 'vendorCode' ? 'asc' : 'desc');
+
+const toggleSort = (key) => {
+  if (sortKey.value === key) {
+    sortDir.value = sortDir.value === 'asc' ? 'desc' : 'asc';
+    return;
+  }
+  sortKey.value = key;
+  sortDir.value = getDefaultDirForKey(key);
+};
+
+const getSortIndicator = (key) => {
+  if (sortKey.value !== key) return '';
+  return sortDir.value === 'asc' ? '▲' : '▼';
+};
 
 const rangePresets = [
   {key: 'today', label: 'Сегодня'},
