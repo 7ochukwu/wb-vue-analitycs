@@ -150,7 +150,7 @@ const applyStoredVisibility = (chart) => {
 };
 const persistVisibilityFromChart = (chart) => {
   if (!chart || !isMainAllChart.value) return;
-  const hiddenMap = {};
+  const hiddenMap = readStoredVisibility() || {};
   chart.data.datasets.forEach((dataset, index) => {
     const key = getVisibilityKey(dataset);
     if (!key) return;
@@ -167,6 +167,14 @@ const resetAllChartVisibility = () => {
     mainChartInstance.getDatasetMeta(index).hidden = null;
   });
   mainChartInstance.update();
+  if (ordersChartInstance) {
+    ordersChartInstance.data.datasets.forEach((dataset, index) => {
+      const key = getVisibilityKey(dataset);
+      if (!key) return;
+      ordersChartInstance.getDatasetMeta(index).hidden = null;
+    });
+    ordersChartInstance.update();
+  }
 };
 const handleLegendClick = (event, legendItem, legend) => {
   const defaultHandler = Chart.defaults?.plugins?.legend?.onClick;
@@ -771,20 +779,6 @@ const renderBarChart = (inventoryData) => {
       pointRadius: 0
     });
 
-    const openCardCountSeries = labelData.map(date => openCardCountByDate[date] || 0);
-    datasets.push({
-      label: 'Трафик',
-      data: openCardCountSeries,
-      fill: false,
-      borderColor: 'rgba(34, 139, 34, 0.7)',
-      tension: 0.4,
-      type: 'line',
-      yAxisID: 'openCardAxis',
-      pointStyle: false,
-      spanGaps: true,
-      pointRadius: 0
-    });
-
     const adsViewsSeries = labelData.map(date => adsViewsByDate[date] || 0);
     datasets.push({
       label: 'РК показы',
@@ -974,10 +968,13 @@ const renderBarChart = (inventoryData) => {
     applyStoredVisibility(mainChartInstance);
   }
 
-  renderOrdersChart(labelData, ordersByDate);
+  const trafficSeries = warehouseId === 'all'
+    ? labelData.map(date => openCardCountByDate[date] || 0)
+    : null;
+  renderOrdersChart(labelData, ordersByDate, trafficSeries);
 };
 
-const renderOrdersChart = (labelData, ordersByDate) => {
+const renderOrdersChart = (labelData, ordersByDate, trafficSeries) => {
   const canvas = ordersChartCanvas.value;
   if (!canvas) {
     return;
@@ -987,6 +984,13 @@ const renderOrdersChart = (labelData, ordersByDate) => {
     x: date,
     y: ordersByDate[date] || 0
   }));
+  const hasTraffic = Array.isArray(trafficSeries);
+  const trafficPoints = hasTraffic
+    ? labelData.map((date, index) => ({
+      x: date,
+      y: trafficSeries[index] || 0
+    }))
+    : [];
   const data = {
     datasets: [
       {
@@ -995,7 +999,24 @@ const renderOrdersChart = (labelData, ordersByDate) => {
         backgroundColor: 'rgba(1, 105, 204, 0.45)',
         borderColor: 'rgba(1, 105, 204, 0.9)',
         borderWidth: 1
-      }
+      },
+      ...(hasTraffic
+        ? [
+          {
+            label: 'Трафик',
+            data: trafficPoints,
+            borderColor: 'rgba(34, 139, 34, 0.7)',
+            backgroundColor: 'rgba(34, 139, 34, 0.12)',
+            tension: 0.4,
+            type: 'line',
+            yAxisID: 'openCardAxis',
+            pointStyle: false,
+            spanGaps: true,
+            pointRadius: 0,
+            order: 2
+          }
+        ]
+        : [])
     ]
   };
 
@@ -1008,7 +1029,8 @@ const renderOrdersChart = (labelData, ordersByDate) => {
       legend: {
         display: false,
         position: 'top',
-        align: 'start'
+        align: 'start',
+        onClick: handleLegendClick
       }
     },
     scales: {
@@ -1017,6 +1039,14 @@ const renderOrdersChart = (labelData, ordersByDate) => {
         beginAtZero: true,
         grid: {
           display: true
+        }
+      },
+      openCardAxis: {
+        position: 'right',
+        display: false,
+        beginAtZero: true,
+        grid: {
+          drawOnChartArea: false
         }
       },
       x: {
@@ -1061,6 +1091,9 @@ const renderOrdersChart = (labelData, ordersByDate) => {
     parsing: false,
     options
   });
+  if (isMainAllChart.value && hasTraffic) {
+    applyStoredVisibility(ordersChartInstance);
+  }
 };
 
 

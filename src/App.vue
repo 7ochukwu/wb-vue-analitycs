@@ -1,28 +1,18 @@
 <template>
-  <div v-if="!authChecked" class="auth-screen">
-    <div class="auth-card">Проверяем авторизацию...</div>
-  </div>
-  <div v-else-if="!isAuthenticated" class="auth-screen">
-    <form class="auth-card" @submit.prevent="handleLogin">
-      <h2>Вход</h2>
-      <label class="auth-field">
-        <span>Email</span>
-        <input v-model.trim="loginEmail" type="email" autocomplete="username" required />
-      </label>
-      <label class="auth-field">
-        <span>Пароль</span>
-        <input v-model="loginPassword" type="password" autocomplete="current-password" required />
-      </label>
-      <button class="auth-button" type="submit" :disabled="authLoading">
-        {{ authLoading ? 'Вход...' : 'Войти' }}
-      </button>
-      <p v-if="authError" class="auth-error">{{ authError }}</p>
-    </form>
-  </div>
+  <AuthScreen v-if="!authChecked || !isAuthenticated"
+              :auth-checked="authChecked"
+              :auth-loading="authLoading"
+              :auth-error="authError"
+              @login="handleLogin"/>
   <div v-else class="container">
     <div class="left-container">
       <div class="auth-controls">
-        <button class="logout-btn" type="button" @click="handleLogout">Выйти</button>
+        <button class="logout-btn" type="button" @click="handleLogout" aria-label="Выйти" title="Выйти">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M10 17l1.41-1.41L8.83 13H20v-2H8.83l2.58-2.59L10 7l-5 5 5 5z"></path>
+            <path d="M4 4h6V2H4C2.9 2 2 2.9 2 4v16c0 1.1.9 2 2 2h6v-2H4V4z"></path>
+          </svg>
+        </button>
       </div>
       <div class="prod-btn-cont left-side-widgets">
         <h3>Остатки по складам</h3>
@@ -35,7 +25,8 @@
           </button>
         </div>
       </div>
-      <VueDatePicker class="calendar" v-model="date" :inline="{ input: true }" text-input auto-apply range multi-calendars vertical :model-value="date" @update:model-value="handleDate"/>
+      <VueDatePicker class="calendar" v-model="calendarModel" :key="calendarKey"
+                     :inline="{ input: true }" text-input auto-apply range multi-calendars vertical/>
       <div class="warehouses-btn-cont left-side-widgets">
         <h3>Регион</h3>
         <div class="prod-buttons warehouse_btn">
@@ -54,10 +45,20 @@
           <button @click="toggleWarehouse(46, 'Остатки | Казань')">Казань</button>
         </div>
       </div>
+      <div class="warehouses-btn-cont left-side-widgets">
+        <h3>Отчеты</h3>
+        <div class="prod-buttons warehouse_btn">
+          <button @click="handleSalesClick">Продажи</button>
+        </div>
+      </div>
 
     </div>
     <div class="main-container">
-      <div v-if="showCharts" class="prod-charts-wrapper">
+      <SalesAnalytics v-if="showAnalytics"
+                      :start-date="salesStartDate"
+                      :end-date="salesEndDate"
+                      @set-range="handleSalesDate" />
+      <div v-else-if="showCharts" class="prod-charts-wrapper">
         <h2 class="title-charts-container">Остатки <span>{{ selectedTitle }}</span></h2>
         <div class="controls-row">
           <div class="aggregation-controls">
@@ -75,23 +76,23 @@
         </div>
         <!-- Передача параметров в chartjs.vue -->
         <chartjs :productId="selectedProductId" :nmId="selectedProductNmId" :warehouseId="'all'" :aggregationMode="aggregationMode"
-                 :key="selectedProductId + '-' + startDate + '-' + endDate + '-' + aggregationMode" :label="''" :startDate="startDate"
-                 :endDate="endDate"/>
+                 :key="selectedProductId + '-' + chartStartDate + '-' + chartEndDate + '-' + aggregationMode" :label="''" :startDate="chartStartDate"
+                 :endDate="chartEndDate"/>
         <chartjs :productId="selectedProductId" :nmId="selectedProductNmId" :warehouseId="'48,45,54,96'" :aggregationMode="aggregationMode"
-                 :key="selectedProductId + '-' + startDate + '-' + endDate + '-' + aggregationMode" :label="'Центр'" :startDate="startDate"
-                 :endDate="endDate"/>
+                 :key="selectedProductId + '-' + chartStartDate + '-' + chartEndDate + '-' + aggregationMode" :label="'Центр'" :startDate="chartStartDate"
+                 :endDate="chartEndDate"/>
         <chartjs :productId="selectedProductId" :nmId="selectedProductNmId" :warehouseId="46" :aggregationMode="aggregationMode"
-                 :key="selectedProductId + '-' + startDate + '-' + endDate + '-' + aggregationMode" :label="'Казань'" :startDate="startDate"
-                 :endDate="endDate"/>
+                 :key="selectedProductId + '-' + chartStartDate + '-' + chartEndDate + '-' + aggregationMode" :label="'Казань'" :startDate="chartStartDate"
+                 :endDate="chartEndDate"/>
         <chartjs :productId="selectedProductId" :nmId="selectedProductNmId" :warehouseId="'43,49'" :aggregationMode="aggregationMode"
-                 :key="selectedProductId + '-' + startDate + '-' + endDate + '-' + aggregationMode" :label="'Юг'" :startDate="startDate"
-                 :endDate="endDate"/>
+                 :key="selectedProductId + '-' + chartStartDate + '-' + chartEndDate + '-' + aggregationMode" :label="'Юг'" :startDate="chartStartDate"
+                 :endDate="chartEndDate"/>
       </div>
       <div v-else class="warehouse-charts-wrapper">
         <h2 class="title-charts-container">{{ selectedWarehouseTitle }}</h2>
-        <chartjs v-for="product in products" :key="selectedProductIdWarehouses+ '-' + product.ProductID + '-' + selectedProductId + '-' + startDate + '-' + endDate + '-' + aggregationMode"
+        <chartjs v-for="product in products" :key="selectedProductIdWarehouses+ '-' + product.ProductID + '-' + selectedProductId + '-' + chartStartDate + '-' + chartEndDate + '-' + aggregationMode"
                  :productId="product.ProductID" :nmId="product.nmID" :warehouseId="selectedProductIdWarehouses" :aggregationMode="aggregationMode"
-                 :label="product.ProductName" :startDate="startDate" :endDate="endDate"/>
+                 :label="product.ProductName" :startDate="chartStartDate" :endDate="chartEndDate"/>
       </div>
     </div>
     <div class="right-container">
@@ -103,19 +104,26 @@
 import { ref, onMounted, watch, computed } from 'vue';
 import VueDatePicker from '@vuepic/vue-datepicker';
 import chartjs from './components/chartjs.vue';
+import SalesAnalytics from './components/SalesAnalytics.vue';
+import AuthScreen from './components/AuthScreen.vue';
 import '@vuepic/vue-datepicker/dist/main.css';
 import {subMonths, startOfDay, endOfDay,} from 'date-fns';
 import api from './api';
+import {useAuth} from './composables/useAuth';
 
 const showCharts = ref(true); // Показывать ли диаграммы
+const showAnalytics = ref(false);
 const selectedProductId = ref(51); // Изначальное значение ProductID
 const selectedProductIdWarehouses = ref(46);
 const selectedTitle = ref('REZ-black'); // Реактивная переменная для заголовка
 const selectedWarehouseTitle = ref('Центр'); // Реактивная переменная для заголовка
 const aggregationMode = ref('1d');
-const date = ref('');
-const startDate = ref('');
-const endDate = ref('');
+const chartDate = ref([]);
+const chartStartDate = ref('');
+const chartEndDate = ref('');
+const salesDate = ref([]);
+const salesStartDate = ref('');
+const salesEndDate = ref('');
 const products = ref([]);
 const excludedProducts = ['CRA-blue', 'pink-rose', 'CRA-pink', 'CRAF-pink', 'CRAF-blue', 'BIG-sclown', 'BIG-sblack', 'CRAF-yellow', 'CRAF-white', 'BIG-sunicorn', 'BIG-semo', 'BIG-spink']; // Массив исключений
 const rangePresets = [
@@ -127,15 +135,24 @@ const rangePresets = [
 ];
 const selectedProduct = computed(() => products.value.find(product => product.ProductID === selectedProductId.value) || null);
 const selectedProductNmId = computed(() => selectedProduct.value?.nmID ?? null);
-const authChecked = ref(false);
-const isAuthenticated = ref(false);
-const authLoading = ref(false);
-const authError = ref('');
-const loginEmail = ref('');
-const loginPassword = ref('');
 
 const STORAGE_KEY = 'wb-front:selection';
+const ANALYTICS_STORAGE_KEY = 'wb-front:analytics:selection';
 const selectedRangePreset = ref('');
+const calendarModel = computed({
+  get() {
+    return showAnalytics.value ? salesDate.value : chartDate.value;
+  },
+  set(value) {
+    if (showAnalytics.value) {
+      handleSalesDate(value);
+    } else {
+      handleChartDate(value);
+    }
+  }
+});
+const calendarKey = computed(() => (showAnalytics.value ? 'sales' : 'charts'));
+
 
 const loadSelection = () => {
   try {
@@ -147,18 +164,40 @@ const loadSelection = () => {
   }
 };
 
+const loadAnalyticsSelection = () => {
+  try {
+    const raw = localStorage.getItem(ANALYTICS_STORAGE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch (error) {
+    console.warn('Не удалось прочитать сохраненный выбор продаж:', error);
+    return null;
+  }
+};
+
 const saveSelection = () => {
   try {
     const payload = {
       productId: selectedProductId.value,
       productName: selectedTitle.value,
-      startDate: startDate.value,
-      endDate: endDate.value,
+      startDate: chartStartDate.value,
+      endDate: chartEndDate.value,
       aggregationMode: aggregationMode.value
     };
     localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
   } catch (error) {
     console.warn('Не удалось сохранить выбор:', error);
+  }
+};
+
+const saveAnalyticsSelection = () => {
+  try {
+    const payload = {
+      startDate: salesStartDate.value,
+      endDate: salesEndDate.value
+    };
+    localStorage.setItem(ANALYTICS_STORAGE_KEY, JSON.stringify(payload));
+  } catch (error) {
+    console.warn('Не удалось сохранить выбор продаж:', error);
   }
 };
 
@@ -171,17 +210,30 @@ const applySelection = (saved) => {
     selectedTitle.value = saved.productName;
   }
   if (saved.startDate && saved.endDate) {
-    const start = new Date(saved.startDate);
-    const end = new Date(saved.endDate);
-    if (!Number.isNaN(start.getTime()) && !Number.isNaN(end.getTime())) {
-      startDate.value = saved.startDate;
-      endDate.value = saved.endDate;
-      date.value = [start, end];
+    const start = parseLocalDate(saved.startDate);
+    const end = parseLocalDate(saved.endDate);
+    if (start && end) {
+      chartStartDate.value = saved.startDate;
+      chartEndDate.value = saved.endDate;
+      chartDate.value = [start, end];
       selectedRangePreset.value = getPresetLabelByDates([start, end]);
     }
   }
   if (saved.aggregationMode) {
     aggregationMode.value = saved.aggregationMode;
+  }
+};
+
+const applyAnalyticsSelection = (saved) => {
+  if (!saved) return;
+  if (saved.startDate && saved.endDate) {
+    const start = parseLocalDate(saved.startDate);
+    const end = parseLocalDate(saved.endDate);
+    if (start && end) {
+      salesStartDate.value = saved.startDate;
+      salesEndDate.value = saved.endDate;
+      salesDate.value = [start, end];
+    }
   }
 };
 
@@ -202,49 +254,19 @@ const loadProducts = () => {
       });
 };
 
-const checkAuth = async () => {
-  authChecked.value = false;
-  try {
-    await api.get('/api/user');
-    isAuthenticated.value = true;
-    loadProducts();
-  } catch (error) {
-    isAuthenticated.value = false;
-  } finally {
-    authChecked.value = true;
-  }
-};
 
-const handleLogin = async () => {
-  authLoading.value = true;
-  authError.value = '';
-  try {
-    await api.get('/sanctum/csrf-cookie');
-    await api.post('/login', {
-      email: loginEmail.value,
-      password: loginPassword.value
-    });
-    await api.get('/api/user');
-    isAuthenticated.value = true;
-    loginPassword.value = '';
-    loadProducts();
-  } catch (error) {
-    const status = error.response?.status;
-    authError.value = status === 422 ? 'Неверный email или пароль' : 'Не удалось войти';
-    isAuthenticated.value = false;
-  } finally {
-    authLoading.value = false;
-  }
-};
+const {
+  authChecked,
+  isAuthenticated,
+  authLoading,
+  authError,
+  checkAuth,
+  login,
+  logout
+} = useAuth({onAuthenticated: loadProducts});
 
-const handleLogout = async () => {
-  try {
-    await api.post('/logout');
-  } catch (error) {
-    console.warn('Ошибка при выходе:', error);
-  }
-  isAuthenticated.value = false;
-};
+const handleLogin = login;
+const handleLogout = logout;
 
 onMounted(() => {
   checkAuth();
@@ -255,6 +277,7 @@ const handleProductClick = (productId, productName) => {
   selectedProductId.value = productId;
   selectedTitle.value = productName; // Устанавливаем заголовок выбранного продукта
   showCharts.value = true; // Показываем диаграммы при выборе продукта
+  showAnalytics.value = false;
 };
 
 const toggleWarehouse = (productId, productName) => {
@@ -263,27 +286,54 @@ const toggleWarehouse = (productId, productName) => {
   if (showCharts.value) {
     showCharts.value = false;
   }
+  showAnalytics.value = false;
 };
 
-const handleDate = (selectedDates) => {
+const handleSalesClick = () => {
+  showAnalytics.value = true;
+  showCharts.value = false;
+};
+
+const handleChartDate = (selectedDates) => {
+  if (!selectedDates || !Array.isArray(selectedDates) || selectedDates.length < 2) return;
+  chartDate.value = selectedDates;
   // Преобразование даты начала периода
-  startDate.value = new Date(selectedDates[0]).toISOString().split('T')[0];
+  chartStartDate.value = formatLocalDate(selectedDates[0]);
 
   // Преобразование даты конца периода
-  endDate.value = new Date(selectedDates[1]).toISOString().split('T')[0];
+  chartEndDate.value = formatLocalDate(selectedDates[1]);
 
   selectedRangePreset.value = getPresetLabelByDates(selectedDates);
+};
+
+const handleSalesDate = (selectedDates) => {
+  if (!selectedDates || !Array.isArray(selectedDates) || selectedDates.length < 2) return;
+  salesDate.value = selectedDates;
+  salesStartDate.value = formatLocalDate(selectedDates[0]);
+  salesEndDate.value = formatLocalDate(selectedDates[1]);
 };
 
 const setAggregation = (mode) => {
   aggregationMode.value = mode;
 };
 
-const toIsoDateKey = (value) => {
+const formatLocalDate = (value) => {
   if (!value) return '';
   const dateValue = value instanceof Date ? value : new Date(value);
-  return Number.isNaN(dateValue.getTime()) ? '' : dateValue.toISOString().split('T')[0];
+  if (Number.isNaN(dateValue.getTime())) return '';
+  const year = dateValue.getFullYear();
+  const month = String(dateValue.getMonth() + 1).padStart(2, '0');
+  const day = String(dateValue.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
 };
+
+const parseLocalDate = (value) => {
+  if (!value) return null;
+  const parsed = new Date(`${value}T00:00:00`);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+};
+
+const toDateKey = (value) => formatLocalDate(value);
 
 const buildPresetValue = (months) => [
   startOfDay(subMonths(new Date(), months)),
@@ -294,11 +344,11 @@ const getPresetLabelByDates = (selectedDates) => {
   if (!selectedDates || !Array.isArray(selectedDates) || selectedDates.length < 2) {
     return '';
   }
-  const startKey = toIsoDateKey(selectedDates[0]);
-  const endKey = toIsoDateKey(selectedDates[1]);
+  const startKey = toDateKey(selectedDates[0]);
+  const endKey = toDateKey(selectedDates[1]);
   for (const preset of rangePresets) {
     const [presetStart, presetEnd] = buildPresetValue(preset.months);
-    if (toIsoDateKey(presetStart) === startKey && toIsoDateKey(presetEnd) === endKey) {
+    if (toDateKey(presetStart) === startKey && toDateKey(presetEnd) === endKey) {
       return preset.label;
     }
   }
@@ -307,12 +357,28 @@ const getPresetLabelByDates = (selectedDates) => {
 
 const applyRangePreset = (preset) => {
   const value = buildPresetValue(preset.months);
-  date.value = value;
-  handleDate(value);
+  handleChartDate(value);
+};
+
+const ensureDefaultChartDateRange = () => {
+  if (chartStartDate.value && chartEndDate.value) return;
+  applyRangePreset(rangePresets[0]);
+};
+
+const ensureDefaultSalesDateRange = () => {
+  if (salesStartDate.value && salesEndDate.value) return;
+  const today = new Date();
+  const value = [today, today];
+  handleSalesDate(value);
 };
 
 const savedSelection = loadSelection();
 applySelection(savedSelection);
+const savedAnalyticsSelection = loadAnalyticsSelection();
+applyAnalyticsSelection(savedAnalyticsSelection);
+ensureDefaultChartDateRange();
+ensureDefaultSalesDateRange();
 
-watch([selectedProductId, selectedTitle, startDate, endDate, aggregationMode], saveSelection);
+watch([selectedProductId, selectedTitle, chartStartDate, chartEndDate, aggregationMode], saveSelection);
+watch([salesStartDate, salesEndDate], saveAnalyticsSelection);
 </script>
