@@ -221,6 +221,7 @@ h2.title-charts-container span {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
+  margin-right: 20px;
 }
 .chart-header {
   width: 100%;
@@ -228,7 +229,38 @@ h2.title-charts-container span {
   align-items: flex-start;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 6px;
+  margin-bottom: 2px;
+}
+.chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin-bottom: 2px;
+}
+.chart-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  background: transparent;
+  padding: 0;
+  font-size: 12px;
+  color: #3b3b3b;
+  cursor: pointer;
+  text-align: left;
+}
+.chart-legend-item--hidden {
+  opacity: 0.45;
+  text-decoration: line-through;
+}
+.chart-legend-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  border: 1px solid rgba(0, 0, 0, 0.2);
+}
+.chart-legend-label {
+  white-space: nowrap;
 }
 .chart-left h3 {
   width: auto;
@@ -248,8 +280,9 @@ h2.title-charts-container span {
   cursor: pointer;
   padding: 0;
   position: absolute;
-  bottom: 4px;
+  top: -55px;
   right: 4px;
+  bottom: auto;
   z-index: 2;
   border-radius: 4px;
 }
@@ -264,12 +297,64 @@ h2.title-charts-container span {
 .chart-stack {
   display: flex;
   flex-direction: column;
+  position: relative;
+}
+.chart-wrap {
+  position: relative;
 }
 .chart-wrap--main {
   position: relative;
 }
 .chart-canvas {
   position: relative;
+}
+.chart-tooltip {
+  position: absolute;
+  top: 0;
+  left: 0;
+  min-width: 140px;
+  max-width: 220px;
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid rgba(0, 0, 0, 0.12);
+  border-radius: 6px;
+  padding: 6px 8px;
+  font-size: 11px;
+  color: #2f2f2f;
+  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.12);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.08s ease;
+  z-index: 3;
+}
+.chart-tooltip--visible {
+  opacity: 1;
+}
+.chart-tooltip-title {
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+.chart-tooltip-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  line-height: 1.2;
+}
+.chart-tooltip-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.chart-tooltip-swatch {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  border: 1px solid rgba(0, 0, 0, 0.2);
+  flex-shrink: 0;
+}
+.chart-tooltip-value {
+  font-variant-numeric: tabular-nums;
 }
 .warehouse-charts-wrapper h3 {
   font-size: 13px;

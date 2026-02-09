@@ -1,11 +1,7 @@
 <script setup>
-import {onMounted, defineProps, ref, computed, watch} from 'vue';
-import Chart from 'chart.js/auto';
+import {onMounted, onBeforeUnmount, defineProps, ref, computed, watch, nextTick} from 'vue';
+import {createChart, ColorType, CrosshairMode, LineType, LineStyle, PriceScaleMode} from 'lightweight-charts';
 import api from '../api';
-import 'chartjs-adapter-date-fns';
-import {ru} from 'date-fns/locale';
-import annotationPlugin from 'chartjs-plugin-annotation';
-Chart.register(annotationPlugin);
 
 const {
   productId,
@@ -17,8 +13,10 @@ const {
   aggregationMode
 } = defineProps(['productId', 'nmId', 'warehouseId', 'label', 'startDate', 'endDate', 'aggregationMode']);
 
-const barChartCanvas = ref(null);
-const ordersChartCanvas = ref(null);
+const barChartContainer = ref(null);
+const ordersChartContainer = ref(null);
+const chartStackRef = ref(null);
+const sharedTooltipRef = ref(null);
 const lastInventoryValue = ref(0);
 const quantityDiff = ref(0);
 const stocks = ref([]);
@@ -29,6 +27,27 @@ const currentAvgPrice = ref(null);
 const currentAvgDiscount = ref(null);
 let mainChartInstance = null;
 let ordersChartInstance = null;
+let mainResizeObserver = null;
+let ordersResizeObserver = null;
+let mainSeriesState = null;
+let ordersSeriesState = null;
+let ordersTimeIndexMap = null;
+let mainAnchorSeries = null;
+let mainAnchorValues = null;
+let ordersAnchorSeries = null;
+let ordersAnchorValues = null;
+let syncingCrosshair = false;
+let syncingTimeScale = false;
+let mainTimeRangeHandler = null;
+let ordersTimeRangeHandler = null;
+const legendItems = ref([]);
+const sharedTooltipState = ref({
+  visible: false,
+  left: 0,
+  top: 0,
+  title: '',
+  rows: []
+});
 const isMainAllChart = computed(() => warehouseId === 'all' && (!label || label === ''));
 const showPriceInfo = computed(() => isMainAllChart.value);
 const isEditingPrice = ref(false);
@@ -91,9 +110,9 @@ const getStorage = () => {
     return null;
   }
 };
-const getVisibilityKey = (dataset) => {
-  if (!dataset || !dataset.yAxisID) return null;
-  return PERSISTED_AXES.has(dataset.yAxisID) ? dataset.yAxisID : null;
+const getVisibilityKey = (item) => {
+  const key = item?.visibilityKey;
+  return key && PERSISTED_AXES.has(key) ? key : null;
 };
 const readStoredVisibility = () => {
   const storage = getStorage();
@@ -133,57 +152,56 @@ const clearStoredVisibility = () => {
     // noop
   }
 };
-const applyStoredVisibility = (chart) => {
-  if (!chart) return;
+const applyStoredVisibility = (items) => {
+  if (!Array.isArray(items)) return;
   const stored = readStoredVisibility();
   if (!stored) return;
-  chart.data.datasets.forEach((dataset, index) => {
-    const key = getVisibilityKey(dataset);
+  items.forEach(item => {
+    const key = getVisibilityKey(item);
     if (!key) return;
     if (Object.prototype.hasOwnProperty.call(stored, key)) {
-      chart.getDatasetMeta(index).hidden = stored[key];
-    } else {
-      chart.getDatasetMeta(index).hidden = null;
+      item.visible = !stored[key];
     }
   });
-  chart.update();
 };
-const persistVisibilityFromChart = (chart) => {
-  if (!chart || !isMainAllChart.value) return;
+const persistVisibilityForItem = (item) => {
+  if (!isMainAllChart.value) return;
+  const key = getVisibilityKey(item);
+  if (!key) return;
   const hiddenMap = readStoredVisibility() || {};
-  chart.data.datasets.forEach((dataset, index) => {
-    const key = getVisibilityKey(dataset);
-    if (!key) return;
-    hiddenMap[key] = !chart.isDatasetVisible(index);
-  });
+  hiddenMap[key] = !item.visible;
   writeStoredVisibility(hiddenMap);
 };
 const resetAllChartVisibility = () => {
   clearStoredVisibility();
-  if (!mainChartInstance || !isMainAllChart.value) return;
-  mainChartInstance.data.datasets.forEach((dataset, index) => {
-    const key = getVisibilityKey(dataset);
-    if (!key) return;
-    mainChartInstance.getDatasetMeta(index).hidden = null;
-  });
-  mainChartInstance.update();
-  if (ordersChartInstance) {
-    ordersChartInstance.data.datasets.forEach((dataset, index) => {
-      const key = getVisibilityKey(dataset);
-      if (!key) return;
-      ordersChartInstance.getDatasetMeta(index).hidden = null;
+  if (legendItems.value.length) {
+    legendItems.value.forEach(item => {
+      item.visible = item.defaultVisible;
+      if (item.type === 'line' && item.series) {
+        item.series.applyOptions({visible: item.visible});
+      }
     });
-    ordersChartInstance.update();
+    updateStackedSeriesData(true);
   }
+  if (ordersSeriesState) {
+    ordersSeriesState.forEach(item => {
+      item.visible = item.defaultVisible;
+      if (item.series) {
+        item.series.applyOptions({visible: item.visible});
+      }
+    });
+  }
+  requestAnimationFrame(syncPriceScaleWidths);
 };
-const handleLegendClick = (event, legendItem, legend) => {
-  const defaultHandler = Chart.defaults?.plugins?.legend?.onClick;
-  if (typeof defaultHandler === 'function') {
-    defaultHandler.call(legend, event, legendItem, legend);
+const toggleLegendItem = (item) => {
+  item.visible = !item.visible;
+  if (item.type === 'warehouse') {
+    updateStackedSeriesData();
+  } else if (item.series) {
+    item.series.applyOptions({visible: item.visible});
   }
-  if (isMainAllChart.value) {
-    persistVisibilityFromChart(legend.chart);
-  }
+  persistVisibilityForItem(item);
+  requestAnimationFrame(syncPriceScaleWidths);
 };
 const normalizeResponsePayload = (payload) => {
   if (typeof payload !== 'string') return payload;
@@ -382,6 +400,43 @@ const parseLocalDate = (dateStr) => {
   return Number.isNaN(parsed.getTime()) ? null : parsed;
 };
 
+const toTimeKey = (time) => {
+  if (typeof time === 'string') return time;
+  if (typeof time === 'number') {
+    return formatDate(new Date(time * 1000));
+  }
+  if (time && typeof time === 'object') {
+    const {year, month, day} = time;
+    if (Number.isFinite(year) && Number.isFinite(month) && Number.isFinite(day)) {
+      return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    }
+  }
+  return '';
+};
+
+const formatTooltipDate = (timeKey) => {
+  const parsed = parseLocalDate(timeKey);
+  if (!parsed) return timeKey;
+  return new Intl.DateTimeFormat('ru-RU', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric'
+  }).format(parsed);
+};
+
+const formatTooltipValue = (value) => {
+  if (!Number.isFinite(value)) return '—';
+  const digits = Number.isInteger(value) ? 0 : 2;
+  return formatNumber(value, digits);
+};
+
+const normalizeLegendLabel = (labelText) => {
+  if (typeof labelText !== 'string') return labelText;
+  const trimmed = labelText.trim();
+  if (!trimmed) return labelText;
+  return trimmed.toLowerCase() === 'overall' ? 'Остатки' : labelText;
+};
+
 const getGroupDays = (mode) => {
   if (mode === '3d') return 3;
   if (mode === '7d') return 7;
@@ -481,12 +536,516 @@ const resolveOrdersByDate = (ordersSumByDate, ordersCountByDate, ordersUniqueByD
   return resolved;
 };
 
+const destroyCharts = () => {
+  cleanupTimeScaleSync();
+  if (mainResizeObserver) {
+    mainResizeObserver.disconnect();
+    mainResizeObserver = null;
+  }
+  if (ordersResizeObserver) {
+    ordersResizeObserver.disconnect();
+    ordersResizeObserver = null;
+  }
+  if (mainChartInstance) {
+    mainChartInstance.remove();
+    mainChartInstance = null;
+  }
+  if (ordersChartInstance) {
+    ordersChartInstance.remove();
+    ordersChartInstance = null;
+  }
+  mainSeriesState = null;
+  ordersSeriesState = null;
+  ordersTimeIndexMap = null;
+  mainAnchorSeries = null;
+  mainAnchorValues = null;
+  ordersAnchorSeries = null;
+  ordersAnchorValues = null;
+  legendItems.value = [];
+  sharedTooltipState.value.visible = false;
+};
+
+const createBaseChart = (container, {showGrid, showTimeScale, hideTimeLabels = false}) => {
+  const width = Math.max(container.clientWidth, 1);
+  const height = Math.max(container.clientHeight, 1);
+  const timeScale = {
+    visible: showTimeScale,
+    borderVisible: false,
+    timeVisible: true,
+    secondsVisible: false
+  };
+  if (hideTimeLabels) {
+    timeScale.tickMarkFormatter = () => '';
+  }
+  return createChart(container, {
+    width,
+    height,
+    layout: {
+      background: {type: ColorType.Solid, color: 'transparent'},
+      textColor: '#2f2f2f',
+      fontFamily: 'inherit',
+      fontSize: 11,
+      attributionLogo: false
+    },
+    grid: {
+      vertLines: {visible: showGrid, color: 'rgba(0, 0, 0, 0.08)'},
+      horzLines: {visible: showGrid, color: 'rgba(0, 0, 0, 0.08)'}
+    },
+    rightPriceScale: {visible: false},
+    leftPriceScale: {
+      visible: true,
+      borderVisible: false,
+      minimumWidth: 50,
+      scaleMargins: {top: 0.02, bottom: 0.02}
+    },
+    overlayPriceScales: {
+      scaleMargins: {top: 0.02, bottom: 0.02}
+    },
+    timeScale,
+    crosshair: {
+      mode: CrosshairMode.Normal,
+      vertLine: {
+        visible: true,
+        labelVisible: false,
+        color: 'rgba(47, 47, 47, 0.35)',
+        width: 1,
+        style: LineStyle.Dashed
+      },
+      horzLine: {visible: false, labelVisible: false}
+    },
+    handleScroll: {
+      mouseWheel: false,
+      pressedMouseMove: false,
+      horzTouchDrag: false,
+      vertTouchDrag: false
+    },
+    handleScale: {
+      mouseWheel: false,
+      pinch: false,
+      axisPressedMouseMove: {time: false, price: true},
+      axisDoubleClickReset: {time: false, price: true}
+    }
+  });
+};
+
+const syncPriceScaleWidths = () => {
+  if (!mainChartInstance || !ordersChartInstance) return;
+  const mainWidth = mainChartInstance.priceScale('left').width();
+  const ordersWidth = ordersChartInstance.priceScale('left').width();
+  const targetWidth = Math.max(mainWidth, ordersWidth, 50);
+  mainChartInstance.applyOptions({leftPriceScale: {minimumWidth: targetWidth}});
+  ordersChartInstance.applyOptions({leftPriceScale: {minimumWidth: targetWidth}});
+};
+
+const updateTooltipPosition = (state, tooltipEl, hostEl, chartEl, point) => {
+  if (!tooltipEl || !hostEl || !chartEl || !point) return;
+  const hostRect = hostEl.getBoundingClientRect();
+  const chartRect = chartEl.getBoundingClientRect();
+  const tooltipRect = tooltipEl.getBoundingClientRect();
+  const offset = 12;
+  let left = point.x + (chartRect.left - hostRect.left) + offset;
+  let top = point.y + (chartRect.top - hostRect.top) + offset;
+  if (left + tooltipRect.width > hostRect.width) {
+    left = point.x + (chartRect.left - hostRect.left) - tooltipRect.width - offset;
+  }
+  if (top + tooltipRect.height > hostRect.height) {
+    top = point.y + (chartRect.top - hostRect.top) - tooltipRect.height - offset;
+  }
+  left = Math.max(0, Math.min(left, hostRect.width - tooltipRect.width));
+  top = Math.max(0, Math.min(top, hostRect.height - tooltipRect.height));
+  state.left = left;
+  state.top = top;
+};
+
+const buildTooltipRows = (items, index) => items
+  .filter(item => item.visible)
+  .map(item => ({
+    id: item.id,
+    label: item.label,
+    color: item.color,
+    value: formatTooltipValue(item.values?.[index])
+  }));
+
+const getTimeIndex = (timeKey) => {
+  if (mainSeriesState?.timeIndexMap?.has(timeKey)) {
+    return mainSeriesState.timeIndexMap.get(timeKey);
+  }
+  if (ordersTimeIndexMap?.has(timeKey)) {
+    return ordersTimeIndexMap.get(timeKey);
+  }
+  return undefined;
+};
+
+const buildSharedTooltipRows = (index) => [
+  ...buildTooltipRows(legendItems.value, index),
+  ...buildTooltipRows(ordersSeriesState || [], index)
+];
+
+const getValueAtIndex = (values, index) => {
+  if (!Array.isArray(values) || index < 0 || index >= values.length) return 0;
+  const value = values[index];
+  return Number.isFinite(value) ? value : 0;
+};
 
 
+const clearSyncedCrosshair = (source) => {
+  if (!mainChartInstance || !ordersChartInstance) return;
+  if (syncingCrosshair) return;
+  syncingCrosshair = true;
+  try {
+    if (source === 'main') {
+      ordersChartInstance.clearCrosshairPosition();
+    } else {
+      mainChartInstance.clearCrosshairPosition();
+    }
+  } finally {
+    syncingCrosshair = false;
+  }
+};
 
+const cleanupTimeScaleSync = () => {
+  if (mainChartInstance && mainTimeRangeHandler) {
+    mainChartInstance.timeScale().unsubscribeVisibleTimeRangeChange(mainTimeRangeHandler);
+  }
+  if (ordersChartInstance && ordersTimeRangeHandler) {
+    ordersChartInstance.timeScale().unsubscribeVisibleTimeRangeChange(ordersTimeRangeHandler);
+  }
+  mainTimeRangeHandler = null;
+  ordersTimeRangeHandler = null;
+};
+
+const setupTimeScaleSync = () => {
+  cleanupTimeScaleSync();
+  if (!mainChartInstance || !ordersChartInstance) return;
+  mainTimeRangeHandler = (range) => {
+    if (!range || syncingTimeScale) return;
+    syncingTimeScale = true;
+    try {
+      ordersChartInstance.timeScale().setVisibleRange(range);
+    } finally {
+      syncingTimeScale = false;
+    }
+  };
+  ordersTimeRangeHandler = (range) => {
+    if (!range || syncingTimeScale) return;
+    syncingTimeScale = true;
+    try {
+      mainChartInstance.timeScale().setVisibleRange(range);
+    } finally {
+      syncingTimeScale = false;
+    }
+  };
+  mainChartInstance.timeScale().subscribeVisibleTimeRangeChange(mainTimeRangeHandler);
+  ordersChartInstance.timeScale().subscribeVisibleTimeRangeChange(ordersTimeRangeHandler);
+};
+
+const syncCrosshair = (source, timeKey, index) => {
+  if (!mainChartInstance || !ordersChartInstance) return;
+  if (!mainAnchorSeries || !ordersAnchorSeries) return;
+  if (syncingCrosshair) return;
+  syncingCrosshair = true;
+  try {
+    if (source === 'main') {
+      const value = getValueAtIndex(ordersAnchorValues, index);
+      ordersChartInstance.setCrosshairPosition(value, timeKey, ordersAnchorSeries);
+    } else {
+      const value = getValueAtIndex(mainAnchorValues, index);
+      mainChartInstance.setCrosshairPosition(value, timeKey, mainAnchorSeries);
+    }
+  } finally {
+    syncingCrosshair = false;
+  }
+};
+
+const updateSharedTooltip = (timeKey, index, chartContainer, point) => {
+  const rows = buildSharedTooltipRows(index);
+  if (!rows.length) {
+    sharedTooltipState.value.visible = false;
+    return;
+  }
+  sharedTooltipState.value.title = formatTooltipDate(timeKey);
+  sharedTooltipState.value.rows = rows;
+  sharedTooltipState.value.visible = true;
+  requestAnimationFrame(() => {
+    updateTooltipPosition(
+      sharedTooltipState.value,
+      sharedTooltipRef.value,
+      chartStackRef.value,
+      chartContainer,
+      point
+    );
+  });
+};
+
+const handleCrosshairMove = (source, param) => {
+  if (syncingCrosshair) return;
+  if (!param || !param.time || !param.point) {
+    sharedTooltipState.value.visible = false;
+    clearSyncedCrosshair(source);
+    return;
+  }
+  const timeKey = toTimeKey(param.time);
+  const index = getTimeIndex(timeKey);
+  if (index === undefined) {
+    sharedTooltipState.value.visible = false;
+    clearSyncedCrosshair(source);
+    return;
+  }
+  const container = source === 'main' ? barChartContainer.value : ordersChartContainer.value;
+  updateSharedTooltip(timeKey, index, container, param.point);
+  syncCrosshair(source, timeKey, index);
+};
+
+const setupResizeObserver = (container, chart) => {
+  if (typeof ResizeObserver === 'undefined') return null;
+  const observer = new ResizeObserver(entries => {
+    entries.forEach(entry => {
+      const {width, height} = entry.contentRect;
+      if (!width || !height) return;
+      chart.resize(Math.floor(width), Math.floor(height));
+    });
+  });
+  observer.observe(container);
+  return observer;
+};
+
+const mapSeriesData = (dates, values, {whitespaceForNonPositive = false} = {}) => dates.map((date, index) => {
+  const value = values[index];
+  if (whitespaceForNonPositive && (!Number.isFinite(value) || value <= 0)) {
+    return {time: date};
+  }
+  return {
+    time: date,
+    value: Number.isFinite(value) ? value : 0
+  };
+});
+
+const updateStackedSeriesData = (fitContent = false) => {
+  if (!mainSeriesState || !mainChartInstance) return;
+  const {times, warehouses} = mainSeriesState;
+  const cumulative = new Array(times.length).fill(0);
+  warehouses.forEach(warehouse => {
+    if (!warehouse.series) return;
+    if (!warehouse.visible) {
+      warehouse.series.setData([]);
+      warehouse.series.applyOptions({visible: false});
+      return;
+    }
+    const seriesData = times.map((time, index) => {
+      const value = Number.isFinite(warehouse.values[index]) ? warehouse.values[index] : 0;
+      cumulative[index] += value;
+      return {time, value: cumulative[index]};
+    });
+    warehouse.series.applyOptions({visible: true});
+    warehouse.series.setData(seriesData);
+  });
+  if (fitContent) {
+    mainChartInstance.timeScale().fitContent();
+  }
+};
+
+const setupMainChart = async (labelData, warehouseSeries, lineSeries) => {
+  await nextTick();
+  const container = barChartContainer.value;
+  if (!container) {
+    console.error('Элемент контейнера графика не найден');
+    return;
+  }
+
+  mainChartInstance = createBaseChart(container, {
+    showGrid: false,
+    showTimeScale: false
+  });
+  mainResizeObserver = setupResizeObserver(container, mainChartInstance);
+
+  const warehouseMetas = warehouseSeries.map(series => ({
+    id: `warehouse-${series.id}`,
+    label: series.label,
+    color: series.color,
+    values: series.values,
+    type: 'warehouse',
+    visible: true,
+    defaultVisible: true,
+    series: null
+  }));
+  [...warehouseMetas].reverse().forEach(meta => {
+    meta.series = mainChartInstance.addHistogramSeries({
+      color: meta.color,
+      priceScaleId: 'left',
+      base: 0,
+      lastValueVisible: false,
+      priceLineVisible: false,
+      priceFormat: {type: 'price', precision: 0, minMove: 1}
+    });
+  });
+
+  const lineMetas = lineSeries.map(series => {
+    const lineOptions = {
+      color: series.color,
+      lineWidth: series.lineWidth ?? 2,
+      lineType: series.lineType ?? LineType.Simple,
+      priceScaleId: series.priceScaleId,
+      lastValueVisible: false,
+      priceLineVisible: false
+    };
+    const line = mainChartInstance.addLineSeries(lineOptions);
+    if (series.priceScaleId === 'turnoverAxis') {
+      line.createPriceLine({
+        price: 20,
+        color: 'rgba(110,110,110,0.38)',
+        lineWidth: 1,
+        lineStyle: LineStyle.Dotted,
+        axisLabelVisible: false
+      });
+    }
+    return {
+      id: series.id,
+      label: series.label,
+      color: series.color,
+      values: series.values,
+      type: 'line',
+      visibilityKey: series.visibilityKey,
+      visible: series.defaultVisible,
+      defaultVisible: series.defaultVisible,
+      series: line
+    };
+  });
+
+  const hiddenScales = new Set(lineMetas.map(meta => meta.visibilityKey).filter(Boolean));
+  hiddenScales.forEach(scaleId => {
+    mainChartInstance.priceScale(scaleId).applyOptions({visible: false});
+  });
+  if (lineMetas.some(meta => meta.id === 'avg-price')) {
+    mainChartInstance.priceScale('avgPriceAxis').applyOptions({mode: PriceScaleMode.Logarithmic});
+  }
+
+  lineMetas.forEach(meta => {
+    meta.series.setData(mapSeriesData(labelData, meta.values, {
+      whitespaceForNonPositive: meta.id === 'avg-price'
+    }));
+  });
+
+  const items = [...warehouseMetas, ...lineMetas];
+  if (isMainAllChart.value) {
+    applyStoredVisibility(items);
+  }
+
+  const anchorItem = warehouseMetas[0] ?? lineMetas[0] ?? null;
+  mainAnchorSeries = anchorItem?.series || null;
+  mainAnchorValues = anchorItem?.values || null;
+
+  const timeIndexMap = new Map(labelData.map((time, index) => [time, index]));
+  mainSeriesState = {
+    times: labelData,
+    timeIndexMap,
+    warehouses: warehouseMetas,
+    lines: lineMetas
+  };
+
+  legendItems.value = items;
+
+  lineMetas.forEach(meta => {
+    meta.series.applyOptions({visible: meta.visible});
+  });
+  updateStackedSeriesData(true);
+  mainChartInstance.timeScale().fitContent();
+
+  mainChartInstance.subscribeCrosshairMove(param => {
+    handleCrosshairMove('main', param);
+  });
+};
+
+const renderOrdersChart = async (labelData, ordersByDate, trafficSeries) => {
+  await nextTick();
+  const container = ordersChartContainer.value;
+  if (!container) {
+    return;
+  }
+
+  ordersChartInstance = createBaseChart(container, {
+    showGrid: true,
+    showTimeScale: true,
+    hideTimeLabels: true
+  });
+  ordersResizeObserver = setupResizeObserver(container, ordersChartInstance);
+
+  const ordersValues = labelData.map(date => ordersByDate[date] || 0);
+  const ordersSeries = ordersChartInstance.addHistogramSeries({
+    color: 'rgba(1, 105, 204, 0.45)',
+    priceScaleId: 'left',
+    base: 0,
+    lastValueVisible: false,
+    priceLineVisible: false,
+    priceFormat: {type: 'price', precision: 0, minMove: 1}
+  });
+  ordersSeries.setData(labelData.map(date => ({
+    time: date,
+    value: ordersByDate[date] || 0
+  })));
+
+  const seriesState = [
+    {
+      id: 'orders',
+      label: 'Orders',
+      color: 'rgba(1, 105, 204, 0.45)',
+      type: 'orders',
+      visible: true,
+      defaultVisible: true,
+      series: ordersSeries,
+      values: ordersValues
+    }
+  ];
+
+  if (Array.isArray(trafficSeries)) {
+    const trafficLine = ordersChartInstance.addLineSeries({
+      color: 'rgba(34, 139, 34, 0.7)',
+      lineWidth: 3,
+      lineType: LineType.Curved,
+      priceScaleId: 'openCardAxis',
+      lastValueVisible: false,
+      priceLineVisible: false
+    });
+    trafficLine.setData(labelData.map((date, index) => ({
+      time: date,
+      value: trafficSeries[index] || 0
+    })));
+    ordersChartInstance.priceScale('openCardAxis').applyOptions({visible: false});
+    seriesState.push({
+      id: 'traffic',
+      label: 'Трафик',
+      color: 'rgba(34, 139, 34, 0.7)',
+      type: 'line',
+      visibilityKey: 'openCardAxis',
+      visible: true,
+      defaultVisible: true,
+      series: trafficLine,
+      values: trafficSeries
+    });
+  }
+
+  if (isMainAllChart.value) {
+    applyStoredVisibility(seriesState);
+  }
+  seriesState.forEach(item => {
+    item.series.applyOptions({visible: item.visible});
+  });
+  ordersSeriesState = seriesState;
+  ordersTimeIndexMap = new Map(labelData.map((time, index) => [time, index]));
+  ordersAnchorSeries = ordersSeries;
+  ordersAnchorValues = ordersValues;
+  ordersChartInstance.timeScale().fitContent();
+
+  ordersChartInstance.subscribeCrosshairMove(param => {
+    handleCrosshairMove('orders', param);
+  });
+};
 
 onMounted(() => {
   fetchInventoryData();
+});
+
+onBeforeUnmount(() => {
+  destroyCharts();
 });
 
 const fetchInventoryData = async () => {
@@ -514,16 +1073,14 @@ const fetchInventoryData = async () => {
         warehouse: item.WarehouseID,
         warehouseName: item.WarehouseName,
         dataFromAgents: Array.isArray(item.DataFromAgents) ? item.DataFromAgents : [],
-        orders: toNumber(item.Orders), // Присваиваем 0, если Orders равен null/NaN
+        orders: toNumber(item.Orders),
       };
     });
 
     const groupedInventoryData = aggregateInventoryData(inventoryData, aggregationMode);
 
-    // Обновленный вызов renderBarChart
-    renderBarChart(groupedInventoryData);
+    await renderBarChart(groupedInventoryData);
 
-    // Остальной код без изменений
     const groupedByDate = inventoryData.reduce((acc, item) => {
       acc[item.date] = acc[item.date] || [];
       acc[item.date].push(item);
@@ -592,41 +1149,39 @@ watch([currentAvgBasePrice, currentAvgDiscount], () => {
   }
 });
 
-const renderBarChart = (inventoryData) => {
-  const canvas = barChartCanvas.value;
-  if (!canvas) {
-    console.error('Элемент canvas не найден');
+const renderBarChart = async (inventoryData) => {
+  const container = barChartContainer.value;
+  if (!container) {
+    console.error('Элемент контейнера графика не найден');
     return;
   }
 
   const warehouseData = {};
   const labelData = [];
-  const avgRealPriceData = []; // Массив для реальной цены
-  const openCardCountByDate = {}; // Сумма openCardCount по датам (только для all)
-  const adsViewsByDate = {}; // Сумма adsViews по датам (только для all)
-  const viewToOrderByDate = {}; // Сумма ViewToOrder по датам (только для all)
-  const buyoutsPercentByDate = {}; // Сумма buyoutsPercent по датам (только для all)
-  const ordersSumByDate = {}; // Сумма Orders по датам
-  const ordersCountByDate = {}; // Кол-во записей Orders по датам
-  const ordersUniqueByDate = {}; // Уникальные значения Orders по датам
-  const totalQuantityByDate = {}; // Сумма остатков по датам
+  const avgRealPriceSumByDate = {};
+  const avgRealPriceCountByDate = {};
+  const openCardCountByDate = {};
+  const adsViewsByDate = {};
+  const viewToOrderByDate = {};
+  const buyoutsPercentByDate = {};
+  const ordersSumByDate = {};
+  const ordersCountByDate = {};
+  const ordersUniqueByDate = {};
+  const totalQuantityByDate = {};
 
   inventoryData.forEach(item => {
     const {warehouse, quantity, date, warehouseName, realPrice, openCardCount, adsViews, viewToOrder, buyoutsPercent, orders} = item;
 
-    // Добавляем данные о реальной цене в массив
-    avgRealPriceData.push({x: date, y: realPrice});
+    avgRealPriceSumByDate[date] = (avgRealPriceSumByDate[date] || 0) + toNumber(realPrice);
+    avgRealPriceCountByDate[date] = (avgRealPriceCountByDate[date] || 0) + 1;
 
     if (!warehouseData[warehouse]) {
       warehouseData[warehouse] = {
-        warehouseName: warehouseName, // Добавляем название склада
-        data: [],
-        backgroundColor: `rgba(1, 105, 204, ${(0.6 - Object.keys(warehouseData).length * 0.3)})`,
-        stacked: true,
-        parsing: false
+        warehouseName: warehouseName,
+        data: []
       };
     }
-    warehouseData[warehouse].data.push({x: date, y: quantity}); // Сохраняем дату и значение
+    warehouseData[warehouse].data.push({x: date, y: quantity});
 
     if (!labelData.includes(date)) {
       labelData.push(date);
@@ -660,18 +1215,6 @@ const renderBarChart = (inventoryData) => {
   labelData.sort();
   const ordersByDate = resolveOrdersByDate(ordersSumByDate, ordersCountByDate, ordersUniqueByDate);
 
-  // Проверяем наличие значений на каждую дату и устанавливаем 0, если значения нет
-  Object.keys(warehouseData).forEach(warehouse => {
-    labelData.forEach(date => {
-      const dataPoint = warehouseData[warehouse].data.find(data => data.x === date);
-      if (!dataPoint) {
-        warehouseData[warehouse].data.push({x: date, y: 0});
-      }
-    });
-    // Получаем только значения для графика
-    warehouseData[warehouse].data = warehouseData[warehouse].data.map(data => data.y);
-  });
-
   const interpolateColor = (color1, color2, factor) => {
     const c1 = color1.match(/\w\w/g).map((hex) => parseInt(hex, 16));
     const c2 = color2.match(/\w\w/g).map((hex) => parseInt(hex, 16));
@@ -679,34 +1222,30 @@ const renderBarChart = (inventoryData) => {
     return `rgb(${result.join(", ")})`;
   };
 
-  const datasets = Object.keys(warehouseData).map((warehouse, index) => {
-    const totalWarehouses = Object.keys(warehouseData).length;
-
-    // Устанавливаем градиент только в пределах синего цвета
-    const startColor = "#7aa2cc"; // Светло-голубой
-    const endColor = "#2253b4"; // Насыщенно-синий
-
-    // Плавное распределение цвета
-    const factor = index / Math.max(totalWarehouses - 1, 1); // Защита от деления на 0
+  const warehouseKeys = Object.keys(warehouseData);
+  const warehouseSeries = warehouseKeys.map((warehouse, index) => {
+    const totalWarehouses = warehouseKeys.length;
+    const startColor = "#7aa2cc";
+    const endColor = "#2253b4";
+    const factor = index / Math.max(totalWarehouses - 1, 1);
     const color = interpolateColor(startColor, endColor, factor);
-
-    // Минимальная и максимальная прозрачность
-    const minAlpha = 0.3; // Достаточная видимость при наложении
-    const maxAlpha = 0.5; // Более насыщенные цвета
+    const minAlpha = 0.3;
+    const maxAlpha = 0.5;
     const alphaStep = (maxAlpha - minAlpha) / Math.max(totalWarehouses - 1, 1);
-    const alpha = minAlpha + index * alphaStep; // Увеличение прозрачности
+    const alpha = minAlpha + index * alphaStep;
+    const colorWithAlpha = color.replace("rgb", "rgba").replace(")", `, ${alpha.toFixed(2)})`);
+
+    const valueByDate = new Map(warehouseData[warehouse].data.map(item => [item.x, item.y]));
+    const values = labelData.map(date => valueByDate.get(date) ?? 0);
 
     return {
-      label: warehouseData[warehouse].warehouseName,
-      data: warehouseData[warehouse].data,
-      backgroundColor: color.replace("rgb", "rgba").replace(")", `, ${alpha.toFixed(2)})`),
-      stacked: true,
+      id: warehouse,
+      label: normalizeLegendLabel(warehouseData[warehouse].warehouseName),
+      values,
+      color: colorWithAlpha
     };
   });
 
-
-
-  // Добавляем новый набор данных для Turnover
   const accumulationSeries = labelData.map(date => {
     if (aggregationMode === '7d') {
       return 0;
@@ -716,387 +1255,82 @@ const renderBarChart = (inventoryData) => {
     return ordersValue !== 0 ? qtyValue / ordersValue : 0;
   });
 
-  datasets.push({
-    borderWidth: 3,
-    borderColor: 'rgba(255,182,106,0.88)',
-    label: 'Накопление',
-    yAxisID: 'turnoverAxis',
-    pointStyle: false,
-    type: 'line', // Указываем тип линейного графика
-    data: accumulationSeries,
-    stack: 'Stack 1',
-    tension: 0.6, // Натяжение кривой
-    spanGaps: true,
-    pointRadius: 0,
-    stepped: 'before',
-    hidden: warehouseId === 'all',
-  });
-
-  // Аннотация линии на уровне 20 для оси накопления
-  const annotations = {
-    line20: {
-      type: 'line',
-      drawTime: 'afterDatasetsDraw',
-      scaleID: 'turnoverAxis',
-      value: 20,
-      borderColor: 'rgba(110,110,110,0.38)',
-      borderWidth: 1,
-      label: {
-        enabled: false,
-      },
-    },
-  };
-
-
-  const findMinPositiveValue = (data) => {
-    let minPositiveValue = Infinity;
-    for (const item of data) {
-      if (item.y > 0 && item.y < minPositiveValue) {
-        minPositiveValue = item.y;
-      }
+  const lineSeries = [
+    {
+      id: 'turnover',
+      label: 'Накопление',
+      values: accumulationSeries,
+      color: 'rgba(255,182,106,0.88)',
+      priceScaleId: 'turnoverAxis',
+      lineType: LineType.WithSteps,
+      lineWidth: 2,
+      defaultVisible: warehouseId !== 'all',
+      visibilityKey: 'turnoverAxis'
     }
-    return minPositiveValue;
-  };
-
-  // Находим минимальное положительное значение средней цены, исключая нули
-  let minPositiveAvgPrice = findMinPositiveValue(avgRealPriceData);
-  // Добавляем к минимальному положительному значению небольшое смещение
-  const minAvgPrice = minPositiveAvgPrice === Infinity ? 0 : minPositiveAvgPrice * 0.95; // Можно настроить коэффициент смещения по вашему усмотрению
+  ];
 
   if (warehouseId === 'all') {
-    // Добавляем новый набор данных для средней цены
-    datasets.push({
+    const avgRealPriceSeries = labelData.map(date => {
+      const sum = avgRealPriceSumByDate[date] || 0;
+      const count = avgRealPriceCountByDate[date] || 0;
+      return count ? sum / count : 0;
+    });
+    lineSeries.push({
+      id: 'avg-price',
       label: 'цена',
-      data: avgRealPriceData.map(data => data.y),
-      fill: false,
-      borderColor: 'rgba(0,0,0,0.18)', // Оранжевый цвет линии
-      tension: 0.4, // Натяжение кривой
-      type: 'line', // Указываем тип линейного графика
-      yAxisID: 'avgPriceAxis', // Идентификатор оси Y для средней цены
-      pointStyle: false,
-      stepped: 'before',
-      spanGaps: true,
-      pointRadius: 0
+      values: avgRealPriceSeries,
+      color: 'rgba(0,0,0,0.18)',
+      priceScaleId: 'avgPriceAxis',
+      lineType: LineType.WithSteps,
+      defaultVisible: true,
+      visibilityKey: 'avgPriceAxis'
     });
 
     const adsViewsSeries = labelData.map(date => adsViewsByDate[date] || 0);
-    datasets.push({
+    lineSeries.push({
+      id: 'ads-views',
       label: 'РК показы',
-      data: adsViewsSeries,
-      fill: false,
-      borderColor: 'rgba(70, 130, 180, 0.7)',
-      tension: 0.4,
-      type: 'line',
-      yAxisID: 'adsViewsAxis',
-      pointStyle: false,
-      spanGaps: true,
-      pointRadius: 0,
-      hidden: true
+      values: adsViewsSeries,
+      color: 'rgba(70, 130, 180, 0.7)',
+      priceScaleId: 'adsViewsAxis',
+      defaultVisible: false,
+      visibilityKey: 'adsViewsAxis'
     });
 
     const viewToOrderSeries = labelData.map(date => viewToOrderByDate[date] || 0);
-    datasets.push({
+    lineSeries.push({
+      id: 'view-to-order',
       label: 'CR',
-      data: viewToOrderSeries,
-      fill: false,
-      borderColor: 'rgba(255, 99, 132, 0.75)',
-      tension: 0.4,
-      type: 'line',
-      yAxisID: 'viewToOrderAxis',
-      pointStyle: false,
-      stepped: 'before',
-      spanGaps: true,
-      pointRadius: 0
+      values: viewToOrderSeries,
+      color: 'rgba(255, 99, 132, 0.75)',
+      priceScaleId: 'viewToOrderAxis',
+      lineType: LineType.WithSteps,
+      defaultVisible: true,
+      visibilityKey: 'viewToOrderAxis'
     });
 
     const buyoutsPercentSeries = labelData.map(date => buyoutsPercentByDate[date] || 0);
-    datasets.push({
+    lineSeries.push({
+      id: 'buyouts-percent',
       label: '% выкупа',
-      data: buyoutsPercentSeries,
-      fill: false,
-      borderColor: 'rgba(123, 104, 238, 0.7)',
-      tension: 0.4,
-      type: 'line',
-      yAxisID: 'buyoutsPercentAxis',
-      pointStyle: false,
-      spanGaps: true,
-      pointRadius: 0,
-      hidden: true
+      values: buyoutsPercentSeries,
+      color: 'rgba(123, 104, 238, 0.7)',
+      priceScaleId: 'buyoutsPercentAxis',
+      defaultVisible: false,
+      visibilityKey: 'buyoutsPercentAxis'
     });
   }
 
-  const data = {
-    labels: labelData,
-    datasets: datasets,
-    parsing: false,
-    spanGaps: true
-  };
-
-  const options = {
-    pointRadius: 0,
-    spanGaps: true,
-    normalized: true,
-    animation: false,
-    maintainAspectRatio: false,
-    plugins: {
-      legend: {
-        position: 'top',
-        align: 'start',
-        parsing: false,
-        onClick: handleLegendClick
-      },
-      annotation: {
-        annotations: annotations
-      }
-    },
-    responsive: true,
-    scales: {
-      y: {
-        display: true,
-        type: 'linear',
-        stacked: true,
-        parsing: false,
-        grid: {
-          display: false
-        },
-        ticks: {
-          beginAtZero: true
-        }
-      },
-      avgPriceAxis: { // Ось Y для средней цены
-        position: 'right', // Позиция оси
-        display: false,
-        parsing: false,
-        grid: {
-          display: false // Отключаем отображение сетки для оси средней цены
-        },
-        min: minAvgPrice,
-      },
-      openCardAxis: { // Ось Y для openCardCount
-        position: 'right',
-        display: false,
-        parsing: false,
-        grid: {
-          display: false
-        },
-        min: 0
-      },
-      adsViewsAxis: { // Ось Y для adsViews
-        position: 'right',
-        display: false,
-        parsing: false,
-        grid: {
-          display: false
-        },
-        min: 0
-      },
-      viewToOrderAxis: { // Ось Y для ViewToOrder
-        position: 'right',
-        display: false,
-        parsing: false,
-        grid: {
-          display: false
-        },
-        min: 0
-      },
-      buyoutsPercentAxis: { // Ось Y для buyoutsPercent
-        position: 'right',
-        display: false,
-        parsing: false,
-        grid: {
-          display: false
-        },
-        min: 0
-      },
-      turnoverAxis: { // Ось Y для накопления
-        position: 'right',
-        display: false,
-        min: 0,
-        max: 100,
-        grid: {
-          display: false
-        },
-        parsing: false,
-        responsive: true,
-        ticks: {
-          beginAtZero: true
-        }
-      },
-      x: {
-        display: false,
-        align: 'end',
-        stacked: true,
-        type: 'time',
-        parsing: false,
-        ticks: {
-          beginAtZero: true
-        },
-        adapters: {
-          date: {
-            locale: ru
-          }
-        },
-        time: {
-          tooltipFormat: 'd MM, y', stepSize: 1, unit: 'month', minUnit: 'month',
-          displayFormats: {
-            day: 'MMM YYYY'
-          },
-        },
-        scaleLabel: {
-          display: false,
-        },
-        grid: {
-          display: false
-        }
-      }
-    },
-    interaction: {
-      mode: 'x', intersect: false,
-    }
-  };
-
-  if (mainChartInstance) {
-    mainChartInstance.destroy();
-  }
-  mainChartInstance = new Chart(canvas, {
-    type: 'bar',
-    data: data,
-    parsing: false,
-    options: options
-  });
-  if (isMainAllChart.value) {
-    applyStoredVisibility(mainChartInstance);
-  }
+  destroyCharts();
+  await setupMainChart(labelData, warehouseSeries, lineSeries);
 
   const trafficSeries = warehouseId === 'all'
     ? labelData.map(date => openCardCountByDate[date] || 0)
     : null;
-  renderOrdersChart(labelData, ordersByDate, trafficSeries);
+  await renderOrdersChart(labelData, ordersByDate, trafficSeries);
+  setupTimeScaleSync();
+  requestAnimationFrame(syncPriceScaleWidths);
 };
-
-const renderOrdersChart = (labelData, ordersByDate, trafficSeries) => {
-  const canvas = ordersChartCanvas.value;
-  if (!canvas) {
-    return;
-  }
-
-  const ordersSeries = labelData.map(date => ({
-    x: date,
-    y: ordersByDate[date] || 0
-  }));
-  const hasTraffic = Array.isArray(trafficSeries);
-  const trafficPoints = hasTraffic
-    ? labelData.map((date, index) => ({
-      x: date,
-      y: trafficSeries[index] || 0
-    }))
-    : [];
-  const data = {
-    datasets: [
-      {
-        label: 'Orders',
-        data: ordersSeries,
-        backgroundColor: 'rgba(1, 105, 204, 0.45)',
-        borderColor: 'rgba(1, 105, 204, 0.9)',
-        borderWidth: 1
-      },
-      ...(hasTraffic
-        ? [
-          {
-            label: 'Трафик',
-            data: trafficPoints,
-            borderColor: 'rgba(34, 139, 34, 0.7)',
-            backgroundColor: 'rgba(34, 139, 34, 0.12)',
-            tension: 0.4,
-            type: 'line',
-            yAxisID: 'openCardAxis',
-            pointStyle: false,
-            spanGaps: true,
-            pointRadius: 0,
-            order: 2
-          }
-        ]
-        : [])
-    ]
-  };
-
-  const options = {
-    animation: false,
-    responsive: true,
-    normalized: true,
-    maintainAspectRatio: false,
-    plugins: {
-      legend: {
-        display: false,
-        position: 'top',
-        align: 'start',
-        onClick: handleLegendClick
-      }
-    },
-    scales: {
-      y: {
-        display: true,
-        beginAtZero: true,
-        grid: {
-          display: true
-        }
-      },
-      openCardAxis: {
-        position: 'right',
-        display: false,
-        beginAtZero: true,
-        grid: {
-          drawOnChartArea: false
-        }
-      },
-      x: {
-        display: true,
-        type: 'time',
-        parsing: false,
-        ticks: {
-          display: false
-        },
-        adapters: {
-          date: {
-            locale: ru
-          }
-        },
-        time: {
-          tooltipFormat: 'd MM, y',
-          stepSize: 1,
-          unit: 'month',
-          minUnit: 'month',
-          displayFormats: {
-            day: 'MMM YYYY'
-          },
-        },
-        grid: {
-          display: true,
-          color: 'rgba(0, 0, 0, 0.1)',
-        }
-      }
-    },
-    interaction: {
-      mode: 'x',
-      intersect: false
-    }
-  };
-
-  if (ordersChartInstance) {
-    ordersChartInstance.destroy();
-  }
-  ordersChartInstance = new Chart(canvas, {
-    type: 'bar',
-    data,
-    parsing: false,
-    options
-  });
-  if (isMainAllChart.value && hasTraffic) {
-    applyStoredVisibility(ordersChartInstance);
-  }
-};
-
-
 </script>
 
 <template>
@@ -1105,8 +1339,16 @@ const renderOrdersChart = (labelData, ordersByDate, trafficSeries) => {
       <div class="chart-header">
         <h3 :style="{ textDecoration: /^(REZ|LIE|SOC)/.test(label) ? 'underline' : 'initial' }">{{ label }}</h3>
       </div>
-      <div class="chart-stack">
-        <div class="chart-wrap chart-wrap--main" style="width:50vw; height:24vh;">
+      <div v-if="legendItems.length" class="chart-legend">
+        <button v-for="item in legendItems" :key="item.id" class="chart-legend-item"
+                :class="{ 'chart-legend-item--hidden': !item.visible }" type="button"
+                :aria-pressed="item.visible" @click="toggleLegendItem(item)">
+          <span class="chart-legend-swatch" :style="{ backgroundColor: item.color }"></span>
+          <span class="chart-legend-label">{{ item.label }}</span>
+        </button>
+      </div>
+      <div class="chart-stack" ref="chartStackRef">
+        <div class="chart-wrap chart-wrap--main" style="width:42vw; height:24vh;">
           <button v-if="isMainAllChart" class="chart-reset" type="button" @click="resetAllChartVisibility"
                   aria-label="Сбросить видимость графиков" title="Сбросить видимость графиков">
             <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -1120,13 +1362,25 @@ const renderOrdersChart = (labelData, ordersByDate, trafficSeries) => {
                     stroke-linejoin="round"/>
             </svg>
           </button>
-          <canvas ref="barChartCanvas" class="chart-canvas chart-canvas--main"
-                  :style="{ background: lastInventoryValue <= 10 ? '#ff00001a' : '' }"
-                  style="width:100%; height:100%;"></canvas>
+          <div ref="barChartContainer" class="chart-canvas chart-canvas--main"
+               :style="{ background: lastInventoryValue <= 10 ? '#ff00001a' : '' }"
+               style="width:100%; height:100%;"></div>
         </div>
-        <div class="chart-wrap" style="width:50vw; height:10vh;">
-          <canvas ref="ordersChartCanvas" class="chart-canvas chart-canvas--orders"
-                  style="width:100%; height:100%;"></canvas>
+        <div class="chart-wrap" style="width:42vw; height:10vh;">
+          <div ref="ordersChartContainer" class="chart-canvas chart-canvas--orders"
+               style="width:100%; height:100%;"></div>
+        </div>
+        <div ref="sharedTooltipRef" class="chart-tooltip"
+             :class="{ 'chart-tooltip--visible': sharedTooltipState.visible }"
+             :style="{ left: `${sharedTooltipState.left}px`, top: `${sharedTooltipState.top}px` }">
+          <div class="chart-tooltip-title">{{ sharedTooltipState.title }}</div>
+          <div v-for="row in sharedTooltipState.rows" :key="row.id" class="chart-tooltip-row">
+            <span class="chart-tooltip-name">
+              <span class="chart-tooltip-swatch" :style="{ backgroundColor: row.color }"></span>
+              {{ row.label }}
+            </span>
+            <span class="chart-tooltip-value">{{ row.value }}</span>
+          </div>
         </div>
       </div>
     </div>
@@ -1135,18 +1389,15 @@ const renderOrdersChart = (labelData, ordersByDate, trafficSeries) => {
         wb {{ lastInventoryValue }}
         <span v-if="quantityDiff !== 0">{{ quantityDiff }}</span>
       </div>
-      <!-- Отображение информации о складах -->
       <div class="in_row">
         <p class="home-stocks" v-for="(stock, index) in stocks" :key="stock.warehouse">
           {{ stock.warehouse }} {{ stock.stock }}
           <span>{{ stock.inTransit }}</span>
-          <!-- Добавляем разделительный элемент только между элементами -->
           <template v-if="index < stocks.length - 1">
             <span class="spacer">|</span>
           </template>
         </p>
       </div>
-      <!-- Отображение информации о перемещениях только для последней даты -->
       <div class="home-stocks" v-for="agent in agentsData" :key="agent.FromWarehouseName">
         <p>{{ agent.QuantityFrom }} ← {{ agent.FromWarehouseName }}</p>
       </div>
