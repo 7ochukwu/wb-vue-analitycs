@@ -50,6 +50,11 @@ const sharedTooltipState = ref({
 });
 const isMainAllChart = computed(() => warehouseId === 'all' && (!label || label === ''));
 const showPriceInfo = computed(() => isMainAllChart.value);
+const chartTitle = computed(() => {
+  const trimmed = typeof label === 'string' ? label.trim() : '';
+  if (!trimmed && isMainAllChart.value) return 'Остатки';
+  return trimmed || label || '';
+});
 const isEditingPrice = ref(false);
 const editPrice = ref(null);
 const editDiscount = ref(null);
@@ -614,16 +619,16 @@ const createBaseChart = (container, {showGrid, showTimeScale, hideTimeLabels = f
       horzLine: {visible: false, labelVisible: false}
     },
     handleScroll: {
-      mouseWheel: false,
-      pressedMouseMove: false,
-      horzTouchDrag: false,
-      vertTouchDrag: false
+      mouseWheel: true,
+      pressedMouseMove: true,
+      horzTouchDrag: true,
+      vertTouchDrag: true
     },
     handleScale: {
       mouseWheel: false,
       pinch: false,
-      axisPressedMouseMove: {time: false, price: true},
-      axisDoubleClickReset: {time: false, price: true}
+      axisPressedMouseMove: {time: true, price: true},
+      axisDoubleClickReset: {time: true, price: true}
     }
   });
 };
@@ -885,6 +890,7 @@ const setupMainChart = async (labelData, warehouseSeries, lineSeries) => {
       lineWidth: series.lineWidth ?? 2,
       lineType: series.lineType ?? LineType.Simple,
       priceScaleId: series.priceScaleId,
+      priceFormat: {type: 'price', precision: 0, minMove: 1},
       lastValueVisible: false,
       priceLineVisible: false
     };
@@ -986,7 +992,7 @@ const renderOrdersChart = async (labelData, ordersByDate, trafficSeries) => {
   const seriesState = [
     {
       id: 'orders',
-      label: 'Orders',
+      label: 'Заказы',
       color: 'rgba(1, 105, 204, 0.45)',
       type: 'orders',
       visible: true,
@@ -1002,6 +1008,7 @@ const renderOrdersChart = async (labelData, ordersByDate, trafficSeries) => {
       lineWidth: 3,
       lineType: LineType.Curved,
       priceScaleId: 'openCardAxis',
+      priceFormat: {type: 'price', precision: 0, minMove: 1},
       lastValueVisible: false,
       priceLineVisible: false
     });
@@ -1277,7 +1284,7 @@ const renderBarChart = async (inventoryData) => {
     });
     lineSeries.push({
       id: 'avg-price',
-      label: 'цена',
+      label: 'Цена',
       values: avgRealPriceSeries,
       color: 'rgba(0,0,0,0.18)',
       priceScaleId: 'avgPriceAxis',
@@ -1337,7 +1344,9 @@ const renderBarChart = async (inventoryData) => {
   <div class="chart-container">
     <div class="chart-left">
       <div class="chart-header">
-        <h3 :style="{ textDecoration: /^(REZ|LIE|SOC)/.test(label) ? 'underline' : 'initial' }">{{ label }}</h3>
+        <h3 :style="{ textDecoration: /^(REZ|LIE|SOC)/.test(chartTitle) ? 'underline' : 'initial' }">
+          {{ chartTitle }}
+        </h3>
       </div>
       <div v-if="legendItems.length" class="chart-legend">
         <button v-for="item in legendItems" :key="item.id" class="chart-legend-item"

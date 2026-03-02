@@ -57,6 +57,7 @@
       <SalesAnalytics v-if="showAnalytics"
                       :start-date="salesStartDate"
                       :end-date="salesEndDate"
+                      :products="products"
                       @set-range="handleSalesDate" />
       <div v-else-if="showCharts" class="prod-charts-wrapper">
         <h2 class="title-charts-container">Остатки <span>{{ selectedTitle }}</span></h2>
