@@ -2,6 +2,7 @@
 import {onMounted, onBeforeUnmount, defineProps, ref, computed, watch, nextTick} from 'vue';
 import {createChart, ColorType, CrosshairMode, LineType, LineStyle, PriceScaleMode} from 'lightweight-charts';
 import api from '../api';
+import {cachedGet} from '../composables/useApiCache';
 
 const {
   productId,
@@ -1285,8 +1286,8 @@ const fetchInventoryData = async () => {
       }
     }
 
-    const response = await api.get(`/api/inventory?ProductID=${productId}&WarehouseID=${warehouseId}&startDate=${fetchStartDate}&endDate=${endDate}`);
-    const inventoryData = response.data.map(item => {
+    const inventoryResponseData = await cachedGet(`/api/inventory?ProductID=${productId}&WarehouseID=${warehouseId}&startDate=${fetchStartDate}&endDate=${endDate}`);
+    const inventoryData = inventoryResponseData.map(item => {
       const avgPrice = toNumberOrNull(item.AvgPrice);
       const avgDiscount = toNumberOrNull(item.AvgDiscount);
       const safeDiscount = avgDiscount ?? 0;
@@ -1367,9 +1368,9 @@ const fetchInventoryData = async () => {
 
   if (warehouseId === 'all') {
     try {
-      const response = await api.get(`/api/inventory?ProductID=${productId}&WarehouseID=home&startDate=${startDate}`);
+      const homeStocksData = await cachedGet(`/api/inventory?ProductID=${productId}&WarehouseID=home&startDate=${startDate}`);
       const latestEntries = {};
-      response.data.forEach(item => {
+      homeStocksData.forEach(item => {
         if (!latestEntries[item.WarehouseName] || new Date(item.InventoryDate) > new Date(latestEntries[item.WarehouseName].date)) {
           latestEntries[item.WarehouseName] = {
             date: item.InventoryDate,
