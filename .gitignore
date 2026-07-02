@@ -28,3 +28,11 @@ coverage
 *.sw?
 
 *.tsbuildinfo
+
+# Local TLS certs / private keys (never commit)
+certs/
+*.pem
+*.key
+
+# Local backups
+.backup/
