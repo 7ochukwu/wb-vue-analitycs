@@ -6,7 +6,7 @@
 const cache = new Map(); // key -> { data, ts }
 
 // Короткий TTL: изменения в данных подхватятся максимум через это время.
-export const ORDERS_CACHE_TTL_MS = 20000; // 20 сек
+export const ORDERS_CACHE_TTL_MS = 120000; // 120 сек
 const MAX_ENTRIES = 40;
 
 const buildKey = (params) => {
