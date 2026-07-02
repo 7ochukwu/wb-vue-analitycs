@@ -1,7 +1,10 @@
 import axios from 'axios';
 
+const defaultApiBaseURL = import.meta.env.DEV ? '' : 'https://rest.well-good.ru';
+const apiBaseURL = import.meta.env.VITE_API_BASE_URL || defaultApiBaseURL;
+
 const api = axios.create({
-  baseURL: 'https://rest.well-good.ru',
+  baseURL: apiBaseURL,
   withCredentials: true,
   xsrfCookieName: 'XSRF-TOKEN',
   xsrfHeaderName: 'X-XSRF-TOKEN'

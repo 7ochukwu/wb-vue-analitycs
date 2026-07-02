@@ -10,8 +10,9 @@ const {
   label,
   startDate,
   endDate,
-  aggregationMode
-} = defineProps(['productId', 'nmId', 'warehouseId', 'label', 'startDate', 'endDate', 'aggregationMode']);
+  aggregationMode,
+  seasonalityHorizon
+} = defineProps(['productId', 'nmId', 'warehouseId', 'label', 'startDate', 'endDate', 'aggregationMode', 'seasonalityHorizon']);
 
 const barChartContainer = ref(null);
 const ordersChartContainer = ref(null);
@@ -105,8 +106,10 @@ const PERSISTED_AXES = new Set([
   'adsViewsAxis',
   'viewToOrderAxis',
   'buyoutsPercentAxis',
-  'turnoverAxis'
+  'turnoverAxis',
+  'seasonalityAxis'
 ]);
+const seasonalityByProductCache = new Map();
 const getStorage = () => {
   if (typeof window === 'undefined') return null;
   try {
@@ -199,6 +202,7 @@ const resetAllChartVisibility = () => {
   requestAnimationFrame(syncPriceScaleWidths);
 };
 const toggleLegendItem = (item) => {
+  if (item.lockedVisible) return;
   item.visible = !item.visible;
   if (item.type === 'warehouse') {
     updateStackedSeriesData();
@@ -391,6 +395,10 @@ const applyPriceChange = async () => {
   }
 };
 const DAY_MS = 24 * 60 * 60 * 1000;
+const BUYOUT_LAG_START_DAYS = 28;
+const BUYOUT_LAG_END_DAYS = 14;
+const BUYOUT_PLOT_SHIFT_DAYS = 21;
+const BUYOUT_MIN_CLAMP_PERCENT = 30;
 
 const formatDate = (date) => {
   const year = date.getFullYear();
@@ -403,6 +411,133 @@ const parseLocalDate = (dateStr) => {
   if (!dateStr) return null;
   const parsed = new Date(`${dateStr}T00:00:00`);
   return Number.isNaN(parsed.getTime()) ? null : parsed;
+};
+
+const shiftDateKey = (dateKey, diffDays) => {
+  const parsed = parseLocalDate(dateKey);
+  if (!parsed) return '';
+  const shifted = new Date(parsed.getTime() + diffDays * DAY_MS);
+  return formatDate(shifted);
+};
+
+const isDateInRange = (dateKey, startKey, endKey) => {
+  if (!dateKey || !startKey || !endKey) return false;
+  return dateKey >= startKey && dateKey <= endKey;
+};
+
+const normalizeMonthDayKey = (value) => {
+  if (typeof value !== 'string') return '';
+  const normalized = value.trim();
+  if (/^\d{2}-\d{2}$/.test(normalized)) {
+    return normalized;
+  }
+  if (/^\d{4}-\d{2}-\d{2}$/.test(normalized)) {
+    return normalized.slice(5, 10);
+  }
+  return '';
+};
+
+const getMonthDayFromDateKey = (dateKey) => (
+  typeof dateKey === 'string' && dateKey.length >= 10 ? dateKey.slice(5, 10) : ''
+);
+
+const getSeasonalityFromMonthDayMap = (dateKey, monthDayMap) => {
+  if (!monthDayMap || typeof monthDayMap !== 'object') return null;
+  const monthDay = getMonthDayFromDateKey(dateKey);
+  if (!monthDay) return null;
+  if (Object.prototype.hasOwnProperty.call(monthDayMap, monthDay)) {
+    return monthDayMap[monthDay];
+  }
+  // В невисокосные источники данных для 29 февраля используем 28 февраля как ближайший день.
+  if (monthDay === '02-29' && Object.prototype.hasOwnProperty.call(monthDayMap, '02-28')) {
+    return monthDayMap['02-28'];
+  }
+  return null;
+};
+
+const getSeasonalityHorizonDays = () => {
+  const parsed = Number(seasonalityHorizon);
+  if (!Number.isFinite(parsed) || parsed <= 0) return 0;
+  return Math.floor(parsed);
+};
+
+const extendLabelDataWithFutureDates = (dates, horizonDays, anchorDateKey) => {
+  const uniqueSortedDates = Array.from(new Set(Array.isArray(dates) ? dates : [])).sort();
+  if (!uniqueSortedDates.length || horizonDays <= 0) {
+    return {labelData: uniqueSortedDates, baseDateSet: new Set(uniqueSortedDates)};
+  }
+
+  const anchor = parseLocalDate(anchorDateKey) ? anchorDateKey : uniqueSortedDates[uniqueSortedDates.length - 1];
+  const extended = [...uniqueSortedDates];
+  const knownDates = new Set(uniqueSortedDates);
+
+  for (let offset = 1; offset <= horizonDays; offset += 1) {
+    const futureDate = shiftDateKey(anchor, offset);
+    if (!futureDate || knownDates.has(futureDate)) continue;
+    extended.push(futureDate);
+    knownDates.add(futureDate);
+  }
+
+  extended.sort();
+  return {labelData: extended, baseDateSet: new Set(uniqueSortedDates)};
+};
+
+const buildDailyBuyoutAverages = (items) => {
+  const buckets = {};
+  (Array.isArray(items) ? items : []).forEach(item => {
+    const dateKey = item?.date;
+    if (!dateKey) return;
+    const value = Number(item?.buyoutsPercent);
+    if (!Number.isFinite(value)) return;
+    if (!buckets[dateKey]) {
+      buckets[dateKey] = {sum: 0, count: 0};
+    }
+    buckets[dateKey].sum += value;
+    buckets[dateKey].count += 1;
+  });
+  const averages = {};
+  Object.entries(buckets).forEach(([dateKey, bucket]) => {
+    averages[dateKey] = bucket.count ? bucket.sum / bucket.count : 0;
+  });
+  return averages;
+};
+
+const buildRollingBuyoutSeries = (labelData, historyItems) => {
+  const historyAveragesByDate = buildDailyBuyoutAverages(historyItems);
+  const historyEntries = Object.entries(historyAveragesByDate).sort((a, b) => a[0].localeCompare(b[0]));
+  const byAnchorDate = {};
+  labelData.forEach(anchorDateKey => {
+    const startKey = shiftDateKey(anchorDateKey, -BUYOUT_LAG_START_DAYS);
+    const endKey = shiftDateKey(anchorDateKey, -BUYOUT_LAG_END_DAYS);
+    if (!startKey || !endKey) return;
+    let sum = 0;
+    let count = 0;
+    historyEntries.forEach(([dateKey, value]) => {
+      if (dateKey < startKey || dateKey > endKey) return;
+      sum += value;
+      count += 1;
+    });
+    if (!count) return;
+    byAnchorDate[anchorDateKey] = sum / count;
+  });
+
+  const shiftedByDate = {};
+  Object.entries(byAnchorDate).forEach(([anchorDateKey, value]) => {
+    const shiftedDateKey = shiftDateKey(anchorDateKey, -BUYOUT_PLOT_SHIFT_DAYS);
+    if (!shiftedDateKey) return;
+    shiftedByDate[shiftedDateKey] = value;
+  });
+
+  const clampBuyoutValue = (value) => {
+    if (!Number.isFinite(value)) return null;
+    return value < BUYOUT_MIN_CLAMP_PERCENT ? BUYOUT_MIN_CLAMP_PERCENT : value;
+  };
+
+  return labelData.map(dateKey => (
+    Object.prototype.hasOwnProperty.call(shiftedByDate, dateKey)
+      ? clampBuyoutValue(shiftedByDate[dateKey])
+      : null
+  ));
 };
 
 const toTimeKey = (time) => {
@@ -486,7 +621,11 @@ const aggregateInventoryData = (data, mode) => {
         viewToOrderSum: 0,
         viewToOrderCount: 0,
         buyoutsPercentSum: 0,
-        buyoutsPercentCount: 0
+        buyoutsPercentCount: 0,
+        seasonRevenueSum: 0,
+        seasonRevenueCount: 0,
+        seasonSalesSum: 0,
+        seasonSalesCount: 0
       };
       groupedMap.set(key, agg);
     }
@@ -503,6 +642,15 @@ const aggregateInventoryData = (data, mode) => {
     agg.viewToOrderCount += 1;
     agg.buyoutsPercentSum += item.buyoutsPercent;
     agg.buyoutsPercentCount += 1;
+
+    if (Number.isFinite(item.seasonRevenue)) {
+      agg.seasonRevenueSum += item.seasonRevenue;
+      agg.seasonRevenueCount += 1;
+    }
+    if (Number.isFinite(item.seasonSales)) {
+      agg.seasonSalesSum += item.seasonSales;
+      agg.seasonSalesCount += 1;
+    }
   });
 
   const groupedData = [];
@@ -516,6 +664,8 @@ const aggregateInventoryData = (data, mode) => {
       adsViews: agg.adsViewsSum,
       viewToOrder: agg.viewToOrderCount ? agg.viewToOrderSum / agg.viewToOrderCount : 0,
       buyoutsPercent: agg.buyoutsPercentCount ? agg.buyoutsPercentSum / agg.buyoutsPercentCount : 0,
+      seasonRevenue: agg.seasonRevenueCount ? agg.seasonRevenueSum / agg.seasonRevenueCount : null,
+      seasonSales: agg.seasonSalesCount ? agg.seasonSalesSum / agg.seasonSalesCount : null,
       warehouse: agg.warehouse,
       warehouseName: agg.warehouseName,
       dataFromAgents: [],
@@ -662,8 +812,8 @@ const updateTooltipPosition = (state, tooltipEl, hostEl, chartEl, point) => {
   state.top = top;
 };
 
-const buildTooltipRows = (items, index) => items
-  .filter(item => item.visible)
+const buildTooltipRows = (items, index, excludedIds = new Set()) => items
+  .filter(item => item.visible && !excludedIds.has(item.id))
   .map(item => ({
     id: item.id,
     label: item.label,
@@ -682,7 +832,7 @@ const getTimeIndex = (timeKey) => {
 };
 
 const buildSharedTooltipRows = (index) => [
-  ...buildTooltipRows(legendItems.value, index),
+  ...buildTooltipRows(legendItems.value, index, new Set(['season-revenue'])),
   ...buildTooltipRows(ordersSeriesState || [], index)
 ];
 
@@ -814,8 +964,11 @@ const setupResizeObserver = (container, chart) => {
   return observer;
 };
 
-const mapSeriesData = (dates, values, {whitespaceForNonPositive = false} = {}) => dates.map((date, index) => {
+const mapSeriesData = (dates, values, {whitespaceForNonPositive = false, whitespaceForInvalid = false} = {}) => dates.map((date, index) => {
   const value = values[index];
+  if (whitespaceForInvalid && !Number.isFinite(value)) {
+    return {time: date};
+  }
   if (whitespaceForNonPositive && (!Number.isFinite(value) || value <= 0)) {
     return {time: date};
   }
@@ -837,7 +990,10 @@ const updateStackedSeriesData = (fitContent = false) => {
       return;
     }
     const seriesData = times.map((time, index) => {
-      const value = Number.isFinite(warehouse.values[index]) ? warehouse.values[index] : 0;
+      const value = warehouse.values[index];
+      if (!Number.isFinite(value)) {
+        return {time};
+      }
       cumulative[index] += value;
       return {time, value: cumulative[index]};
     });
@@ -885,16 +1041,37 @@ const setupMainChart = async (labelData, warehouseSeries, lineSeries) => {
   });
 
   const lineMetas = lineSeries.map(series => {
-    const lineOptions = {
-      color: series.color,
+    const commonOptions = {
       lineWidth: series.lineWidth ?? 2,
-      lineType: series.lineType ?? LineType.Simple,
       priceScaleId: series.priceScaleId,
-      priceFormat: {type: 'price', precision: 0, minMove: 1},
+      priceFormat: {
+        type: 'price',
+        precision: series.precision ?? 0,
+        minMove: series.minMove ?? 1
+      },
       lastValueVisible: false,
       priceLineVisible: false
     };
-    const line = mainChartInstance.addLineSeries(lineOptions);
+
+    const line = series.seriesType === 'baseline'
+      ? mainChartInstance.addBaselineSeries({
+        ...commonOptions,
+        baseValue: {
+          type: 'price',
+          price: Number.isFinite(series.baseValue) ? series.baseValue : 0
+        },
+        topLineColor: series.topLineColor ?? 'rgba(96, 143, 112, 0.55)',
+        bottomLineColor: series.bottomLineColor ?? 'rgba(171, 108, 108, 0.55)',
+        topFillColor1: series.topFillColor1 ?? 'rgba(0, 0, 0, 0)',
+        topFillColor2: series.topFillColor2 ?? 'rgba(0, 0, 0, 0)',
+        bottomFillColor1: series.bottomFillColor1 ?? 'rgba(0, 0, 0, 0)',
+        bottomFillColor2: series.bottomFillColor2 ?? 'rgba(0, 0, 0, 0)'
+      })
+      : mainChartInstance.addLineSeries({
+        ...commonOptions,
+        color: series.color,
+        lineType: series.lineType ?? LineType.Simple
+      });
     if (series.priceScaleId === 'turnoverAxis') {
       line.createPriceLine({
         price: 20,
@@ -911,6 +1088,8 @@ const setupMainChart = async (labelData, warehouseSeries, lineSeries) => {
       values: series.values,
       type: 'line',
       visibilityKey: series.visibilityKey,
+      whitespaceForInvalid: series.whitespaceForInvalid === true,
+      lockedVisible: series.lockedVisible === true,
       visible: series.defaultVisible,
       defaultVisible: series.defaultVisible,
       series: line
@@ -927,7 +1106,8 @@ const setupMainChart = async (labelData, warehouseSeries, lineSeries) => {
 
   lineMetas.forEach(meta => {
     meta.series.setData(mapSeriesData(labelData, meta.values, {
-      whitespaceForNonPositive: meta.id === 'avg-price'
+      whitespaceForNonPositive: meta.id === 'avg-price',
+      whitespaceForInvalid: meta.whitespaceForInvalid === true
     }));
   });
 
@@ -975,7 +1155,9 @@ const renderOrdersChart = async (labelData, ordersByDate, trafficSeries) => {
   });
   ordersResizeObserver = setupResizeObserver(container, ordersChartInstance);
 
-  const ordersValues = labelData.map(date => ordersByDate[date] || 0);
+  const ordersValues = labelData.map(date => (
+    Object.prototype.hasOwnProperty.call(ordersByDate, date) ? ordersByDate[date] : null
+  ));
   const ordersSeries = ordersChartInstance.addHistogramSeries({
     color: 'rgba(1, 105, 204, 0.45)',
     priceScaleId: 'left',
@@ -984,10 +1166,9 @@ const renderOrdersChart = async (labelData, ordersByDate, trafficSeries) => {
     priceLineVisible: false,
     priceFormat: {type: 'price', precision: 0, minMove: 1}
   });
-  ordersSeries.setData(labelData.map(date => ({
-    time: date,
-    value: ordersByDate[date] || 0
-  })));
+  ordersSeries.setData(mapSeriesData(labelData, ordersValues, {
+    whitespaceForInvalid: true
+  }));
 
   const seriesState = [
     {
@@ -1012,10 +1193,9 @@ const renderOrdersChart = async (labelData, ordersByDate, trafficSeries) => {
       lastValueVisible: false,
       priceLineVisible: false
     });
-    trafficLine.setData(labelData.map((date, index) => ({
-      time: date,
-      value: trafficSeries[index] || 0
-    })));
+    trafficLine.setData(mapSeriesData(labelData, trafficSeries, {
+      whitespaceForInvalid: true
+    }));
     ordersChartInstance.priceScale('openCardAxis').applyOptions({visible: false});
     seriesState.push({
       id: 'traffic',
@@ -1047,6 +1227,45 @@ const renderOrdersChart = async (labelData, ordersByDate, trafficSeries) => {
   });
 };
 
+const loadSeasonalityByMonthDay = async () => {
+  if (!isMainAllChart.value || productId === null || productId === undefined || productId === '') {
+    return null;
+  }
+
+  const cacheKey = String(productId);
+  if (seasonalityByProductCache.has(cacheKey)) {
+    return seasonalityByProductCache.get(cacheKey);
+  }
+
+  try {
+    const response = await api.get(`/api/seasons?ProductID=${productId}`);
+    const rows = Array.isArray(response?.data) ? response.data : [];
+    const monthDayMap = {
+      revenueByMonthDay: {},
+      salesByMonthDay: {}
+    };
+
+    rows.forEach(row => {
+      const monthDay = normalizeMonthDayKey(String(row?.SeasonDate ?? row?.seasonDate ?? ''));
+      if (!monthDay) return;
+      const revenue = toNumberOrNull(row?.SeasonRevenue ?? row?.seasonRevenue ?? row?.season_revenue);
+      const sales = toNumberOrNull(row?.SeasonSales ?? row?.seasonSales ?? row?.season_sales);
+      if (revenue !== null) {
+        monthDayMap.revenueByMonthDay[monthDay] = revenue;
+      }
+      if (sales !== null) {
+        monthDayMap.salesByMonthDay[monthDay] = sales;
+      }
+    });
+
+    seasonalityByProductCache.set(cacheKey, monthDayMap);
+    return monthDayMap;
+  } catch (error) {
+    console.warn('Не удалось получить данные сезонности:', error);
+    return null;
+  }
+};
+
 onMounted(() => {
   fetchInventoryData();
 });
@@ -1057,7 +1276,16 @@ onBeforeUnmount(() => {
 
 const fetchInventoryData = async () => {
   try {
-    const response = await api.get(`/api/inventory?ProductID=${productId}&WarehouseID=${warehouseId}&startDate=${startDate}&endDate=${endDate}`);
+    let fetchStartDate = startDate;
+    const horizonDays = isMainAllChart.value ? getSeasonalityHorizonDays() : 0;
+    if (isMainAllChart.value) {
+      const lookbackStart = shiftDateKey(startDate, -BUYOUT_LAG_START_DAYS);
+      if (lookbackStart) {
+        fetchStartDate = lookbackStart;
+      }
+    }
+
+    const response = await api.get(`/api/inventory?ProductID=${productId}&WarehouseID=${warehouseId}&startDate=${fetchStartDate}&endDate=${endDate}`);
     const inventoryData = response.data.map(item => {
       const avgPrice = toNumberOrNull(item.AvgPrice);
       const avgDiscount = toNumberOrNull(item.AvgDiscount);
@@ -1077,6 +1305,8 @@ const fetchInventoryData = async () => {
         adsViews: toNumber(item.adsViews ?? item.AdsViews),
         viewToOrder: toNumber(item.ViewToOrder ?? item.viewToOrder),
         buyoutsPercent: toNumber(item.buyoutsPercent ?? item.BuyoutsPercent),
+        seasonRevenue: toNumberOrNull(item.SeasonRevenue ?? item.seasonRevenue),
+        seasonSales: toNumberOrNull(item.SeasonSales ?? item.seasonSales ?? item.season_sales),
         warehouse: item.WarehouseID,
         warehouseName: item.WarehouseName,
         dataFromAgents: Array.isArray(item.DataFromAgents) ? item.DataFromAgents : [],
@@ -1084,11 +1314,23 @@ const fetchInventoryData = async () => {
       };
     });
 
-    const groupedInventoryData = aggregateInventoryData(inventoryData, aggregationMode);
+    const visibleInventoryData = inventoryData.filter(item => isDateInRange(item.date, startDate, endDate));
+    const groupedInventoryData = aggregateInventoryData(visibleInventoryData, aggregationMode);
+    const seasonalityByMonthDay = horizonDays > 0 ? await loadSeasonalityByMonthDay() : null;
 
-    await renderBarChart(groupedInventoryData);
+    await renderBarChart(groupedInventoryData, inventoryData, seasonalityByMonthDay);
 
-    const groupedByDate = inventoryData.reduce((acc, item) => {
+    if (!visibleInventoryData.length) {
+      agentsData.value = [];
+      lastInventoryValue.value = 0;
+      quantityDiff.value = 0;
+      currentAvgBasePrice.value = null;
+      currentAvgPrice.value = null;
+      currentAvgDiscount.value = null;
+      return;
+    }
+
+    const groupedByDate = visibleInventoryData.reduce((acc, item) => {
       acc[item.date] = acc[item.date] || [];
       acc[item.date].push(item);
       return acc;
@@ -1108,9 +1350,9 @@ const fetchInventoryData = async () => {
 
     const inventoryDifference = lastInventoryTotal - previousInventoryTotal;
 
-    const latestDate = inventoryData.reduce((latest, item) => item.date > latest ? item.date : latest, inventoryData[0].date);
+    const latestDate = visibleInventoryData.reduce((latest, item) => item.date > latest ? item.date : latest, visibleInventoryData[0].date);
 
-    const latestData = inventoryData.filter(item => item.date === latestDate);
+    const latestData = visibleInventoryData.filter(item => item.date === latestDate);
 
     agentsData.value = latestData.map(data => data.dataFromAgents).flat();
 
@@ -1156,7 +1398,7 @@ watch([currentAvgBasePrice, currentAvgDiscount], () => {
   }
 });
 
-const renderBarChart = async (inventoryData) => {
+const renderBarChart = async (inventoryData, buyoutHistoryData = inventoryData, seasonalityByMonthDay = null) => {
   const container = barChartContainer.value;
   if (!container) {
     console.error('Элемент контейнера графика не найден');
@@ -1170,14 +1412,17 @@ const renderBarChart = async (inventoryData) => {
   const openCardCountByDate = {};
   const adsViewsByDate = {};
   const viewToOrderByDate = {};
-  const buyoutsPercentByDate = {};
   const ordersSumByDate = {};
   const ordersCountByDate = {};
   const ordersUniqueByDate = {};
   const totalQuantityByDate = {};
+  const seasonRevenueSumByDate = {};
+  const seasonRevenueCountByDate = {};
+  const seasonSalesSumByDate = {};
+  const seasonSalesCountByDate = {};
 
   inventoryData.forEach(item => {
-    const {warehouse, quantity, date, warehouseName, realPrice, openCardCount, adsViews, viewToOrder, buyoutsPercent, orders} = item;
+    const {warehouse, quantity, date, warehouseName, realPrice, openCardCount, adsViews, viewToOrder, orders} = item;
 
     avgRealPriceSumByDate[date] = (avgRealPriceSumByDate[date] || 0) + toNumber(realPrice);
     avgRealPriceCountByDate[date] = (avgRealPriceCountByDate[date] || 0) + 1;
@@ -1204,6 +1449,15 @@ const renderBarChart = async (inventoryData) => {
 
     totalQuantityByDate[date] = (totalQuantityByDate[date] || 0) + (Number.isFinite(quantity) ? quantity : 0);
 
+    if (Number.isFinite(item.seasonRevenue)) {
+      seasonRevenueSumByDate[date] = (seasonRevenueSumByDate[date] || 0) + item.seasonRevenue;
+      seasonRevenueCountByDate[date] = (seasonRevenueCountByDate[date] || 0) + 1;
+    }
+    if (Number.isFinite(item.seasonSales)) {
+      seasonSalesSumByDate[date] = (seasonSalesSumByDate[date] || 0) + item.seasonSales;
+      seasonSalesCountByDate[date] = (seasonSalesCountByDate[date] || 0) + 1;
+    }
+
     if (warehouseId === 'all') {
       const safeOpenCardCount = Number.isFinite(openCardCount) ? openCardCount : 0;
       openCardCountByDate[date] = (openCardCountByDate[date] || 0) + safeOpenCardCount;
@@ -1213,14 +1467,48 @@ const renderBarChart = async (inventoryData) => {
 
       const safeViewToOrder = Number.isFinite(viewToOrder) ? viewToOrder : 0;
       viewToOrderByDate[date] = (viewToOrderByDate[date] || 0) + safeViewToOrder;
-
-      const safeBuyoutsPercent = Number.isFinite(buyoutsPercent) ? buyoutsPercent : 0;
-      buyoutsPercentByDate[date] = (buyoutsPercentByDate[date] || 0) + safeBuyoutsPercent;
     }
   });
 
   labelData.sort();
+  const horizonDays = isMainAllChart.value ? getSeasonalityHorizonDays() : 0;
+  const {labelData: extendedLabelData, baseDateSet} = extendLabelDataWithFutureDates(labelData, horizonDays, endDate);
+  const isFutureDate = (dateKey) => !baseDateSet.has(dateKey);
   const ordersByDate = resolveOrdersByDate(ordersSumByDate, ordersCountByDate, ordersUniqueByDate);
+
+  const mergedSeasonRevenueByMonthDay = {};
+  const seasonalityRevenueSource = seasonalityByMonthDay?.revenueByMonthDay ?? {};
+  if (seasonalityRevenueSource && typeof seasonalityRevenueSource === 'object') {
+    Object.entries(seasonalityRevenueSource).forEach(([key, value]) => {
+      const monthDay = normalizeMonthDayKey(String(key));
+      if (!monthDay) return;
+      mergedSeasonRevenueByMonthDay[monthDay] = toNumberOrNull(value);
+    });
+  }
+  Object.keys(seasonRevenueCountByDate).forEach(dateKey => {
+    const count = seasonRevenueCountByDate[dateKey] || 0;
+    if (!count) return;
+    const monthDay = getMonthDayFromDateKey(dateKey);
+    if (!monthDay || Object.prototype.hasOwnProperty.call(mergedSeasonRevenueByMonthDay, monthDay)) return;
+    mergedSeasonRevenueByMonthDay[monthDay] = (seasonRevenueSumByDate[dateKey] || 0) / count;
+  });
+
+  const mergedSeasonSalesByMonthDay = {};
+  const seasonalitySalesSource = seasonalityByMonthDay?.salesByMonthDay ?? {};
+  if (seasonalitySalesSource && typeof seasonalitySalesSource === 'object') {
+    Object.entries(seasonalitySalesSource).forEach(([key, value]) => {
+      const monthDay = normalizeMonthDayKey(String(key));
+      if (!monthDay) return;
+      mergedSeasonSalesByMonthDay[monthDay] = toNumberOrNull(value);
+    });
+  }
+  Object.keys(seasonSalesCountByDate).forEach(dateKey => {
+    const count = seasonSalesCountByDate[dateKey] || 0;
+    if (!count) return;
+    const monthDay = getMonthDayFromDateKey(dateKey);
+    if (!monthDay || Object.prototype.hasOwnProperty.call(mergedSeasonSalesByMonthDay, monthDay)) return;
+    mergedSeasonSalesByMonthDay[monthDay] = (seasonSalesSumByDate[dateKey] || 0) / count;
+  });
 
   const interpolateColor = (color1, color2, factor) => {
     const c1 = color1.match(/\w\w/g).map((hex) => parseInt(hex, 16));
@@ -1243,7 +1531,9 @@ const renderBarChart = async (inventoryData) => {
     const colorWithAlpha = color.replace("rgb", "rgba").replace(")", `, ${alpha.toFixed(2)})`);
 
     const valueByDate = new Map(warehouseData[warehouse].data.map(item => [item.x, item.y]));
-    const values = labelData.map(date => valueByDate.get(date) ?? 0);
+    const values = extendedLabelData.map(date => (
+      isFutureDate(date) ? null : (valueByDate.get(date) ?? 0)
+    ));
 
     return {
       id: warehouse,
@@ -1253,7 +1543,10 @@ const renderBarChart = async (inventoryData) => {
     };
   });
 
-  const accumulationSeries = labelData.map(date => {
+  const accumulationSeries = extendedLabelData.map(date => {
+    if (isFutureDate(date)) {
+      return null;
+    }
     if (aggregationMode === '7d') {
       return 0;
     }
@@ -1272,12 +1565,14 @@ const renderBarChart = async (inventoryData) => {
       lineType: LineType.WithSteps,
       lineWidth: 2,
       defaultVisible: warehouseId !== 'all',
-      visibilityKey: 'turnoverAxis'
+      visibilityKey: 'turnoverAxis',
+      whitespaceForInvalid: true
     }
   ];
 
   if (warehouseId === 'all') {
-    const avgRealPriceSeries = labelData.map(date => {
+    const avgRealPriceSeries = extendedLabelData.map(date => {
+      if (isFutureDate(date)) return null;
       const sum = avgRealPriceSumByDate[date] || 0;
       const count = avgRealPriceCountByDate[date] || 0;
       return count ? sum / count : 0;
@@ -1290,10 +1585,13 @@ const renderBarChart = async (inventoryData) => {
       priceScaleId: 'avgPriceAxis',
       lineType: LineType.WithSteps,
       defaultVisible: true,
-      visibilityKey: 'avgPriceAxis'
+      visibilityKey: 'avgPriceAxis',
+      whitespaceForInvalid: true
     });
 
-    const adsViewsSeries = labelData.map(date => adsViewsByDate[date] || 0);
+    const adsViewsSeries = extendedLabelData.map(date => (
+      isFutureDate(date) ? null : (adsViewsByDate[date] || 0)
+    ));
     lineSeries.push({
       id: 'ads-views',
       label: 'РК показы',
@@ -1301,10 +1599,13 @@ const renderBarChart = async (inventoryData) => {
       color: 'rgba(70, 130, 180, 0.7)',
       priceScaleId: 'adsViewsAxis',
       defaultVisible: false,
-      visibilityKey: 'adsViewsAxis'
+      visibilityKey: 'adsViewsAxis',
+      whitespaceForInvalid: true
     });
 
-    const viewToOrderSeries = labelData.map(date => viewToOrderByDate[date] || 0);
+    const viewToOrderSeries = extendedLabelData.map(date => (
+      isFutureDate(date) ? null : (viewToOrderByDate[date] || 0)
+    ));
     lineSeries.push({
       id: 'view-to-order',
       label: 'CR',
@@ -1313,10 +1614,14 @@ const renderBarChart = async (inventoryData) => {
       priceScaleId: 'viewToOrderAxis',
       lineType: LineType.WithSteps,
       defaultVisible: true,
-      visibilityKey: 'viewToOrderAxis'
+      visibilityKey: 'viewToOrderAxis',
+      whitespaceForInvalid: true
     });
 
-    const buyoutsPercentSeries = labelData.map(date => buyoutsPercentByDate[date] || 0);
+    const buyoutsPercentBaseSeries = buildRollingBuyoutSeries(extendedLabelData, buyoutHistoryData);
+    const buyoutsPercentSeries = extendedLabelData.map((date, index) => (
+      isFutureDate(date) ? null : buyoutsPercentBaseSeries[index]
+    ));
     lineSeries.push({
       id: 'buyouts-percent',
       label: '% выкупа',
@@ -1324,17 +1629,49 @@ const renderBarChart = async (inventoryData) => {
       color: 'rgba(123, 104, 238, 0.7)',
       priceScaleId: 'buyoutsPercentAxis',
       defaultVisible: false,
-      visibilityKey: 'buyoutsPercentAxis'
+      visibilityKey: 'buyoutsPercentAxis',
+      whitespaceForInvalid: true
+    });
+
+    const seasonRevenueSeries = extendedLabelData.map(date => {
+      if (!isFutureDate(date)) {
+        const count = seasonRevenueCountByDate[date] || 0;
+        if (count) {
+          return (seasonRevenueSumByDate[date] || 0) / count;
+        }
+      }
+      return getSeasonalityFromMonthDayMap(date, mergedSeasonRevenueByMonthDay);
+    });
+    lineSeries.push({
+      id: 'season-revenue',
+      label: 'Сезонность',
+      values: seasonRevenueSeries,
+      color: 'rgba(96, 143, 112, 0.35)',
+      priceScaleId: 'seasonalityAxis',
+      seriesType: 'baseline',
+      baseValue: 0,
+      topLineColor: 'rgba(96, 143, 112, 0.48)',
+      bottomLineColor: 'rgba(171, 108, 108, 0.48)',
+      topFillColor1: 'rgba(0, 0, 0, 0)',
+      topFillColor2: 'rgba(0, 0, 0, 0)',
+      bottomFillColor1: 'rgba(0, 0, 0, 0)',
+      bottomFillColor2: 'rgba(0, 0, 0, 0)',
+      lineWidth: 1,
+      defaultVisible: true,
+      visibilityKey: 'seasonalityAxis',
+      whitespaceForInvalid: true,
+      precision: 2,
+      minMove: 0.01
     });
   }
 
   destroyCharts();
-  await setupMainChart(labelData, warehouseSeries, lineSeries);
+  await setupMainChart(extendedLabelData, warehouseSeries, lineSeries);
 
   const trafficSeries = warehouseId === 'all'
-    ? labelData.map(date => openCardCountByDate[date] || 0)
+    ? extendedLabelData.map(date => (isFutureDate(date) ? null : (openCardCountByDate[date] || 0)))
     : null;
-  await renderOrdersChart(labelData, ordersByDate, trafficSeries);
+  await renderOrdersChart(extendedLabelData, ordersByDate, trafficSeries);
   setupTimeScaleSync();
   requestAnimationFrame(syncPriceScaleWidths);
 };
@@ -1350,8 +1687,10 @@ const renderBarChart = async (inventoryData) => {
       </div>
       <div v-if="legendItems.length" class="chart-legend">
         <button v-for="item in legendItems" :key="item.id" class="chart-legend-item"
-                :class="{ 'chart-legend-item--hidden': !item.visible }" type="button"
-                :aria-pressed="item.visible" @click="toggleLegendItem(item)">
+                :class="{ 'chart-legend-item--hidden': !item.visible, 'chart-legend-item--locked': item.lockedVisible }"
+                type="button" :disabled="item.lockedVisible"
+                :aria-pressed="item.visible" :aria-disabled="item.lockedVisible"
+                @click="toggleLegendItem(item)">
           <span class="chart-legend-swatch" :style="{ backgroundColor: item.color }"></span>
           <span class="chart-legend-label">{{ item.label }}</span>
         </button>
@@ -1372,7 +1711,6 @@ const renderBarChart = async (inventoryData) => {
             </svg>
           </button>
           <div ref="barChartContainer" class="chart-canvas chart-canvas--main"
-               :style="{ background: lastInventoryValue <= 10 ? '#ff00001a' : '' }"
                style="width:100%; height:100%;"></div>
         </div>
         <div class="chart-wrap" style="width:42vw; height:10vh;">

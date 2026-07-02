@@ -1,0 +1,713 @@
+<script setup>
+import {computed, nextTick, onBeforeUnmount, onMounted, ref, watch} from 'vue';
+import {ColorType, createChart, CrosshairMode, LineStyle, LineType} from 'lightweight-charts';
+import api from '../api';
+
+const CHART_YEAR = 2024;
+const CATEGORY_COLORS = [
+  '#0169cc',
+  '#d67528',
+  '#34895d',
+  '#8a63be',
+  '#b44d61',
+  '#637d92',
+  '#8c7a35',
+  '#2f8d93',
+  '#925f43'
+];
+const ZERO_AXIS_COLOR = 'rgba(56, 64, 78, 0.42)';
+
+const metricOptions = [
+  {id: 'pws', label: 'PWS', fieldSuffix: 'Pws'},
+  {id: 'revenue', label: 'Выручка', fieldSuffix: 'Revenue'},
+  {id: 'sales', label: 'Продажи', fieldSuffix: 'Sales'}
+];
+
+const layerOptions = [
+  {
+    id: 'yearly',
+    label: 'Годовой тренд',
+    fieldPrefix: 'Yearly',
+    lineWidth: 1,
+    lineStyle: LineStyle.Dotted,
+    colorAlpha: 0.74
+  },
+  {
+    id: 'season',
+    label: 'Сезонность',
+    fieldPrefix: 'Season',
+    lineWidth: 2,
+    lineStyle: LineStyle.Solid,
+    colorAlpha: 0.92
+  },
+  {
+    id: 'holidays',
+    label: 'Праздники',
+    fieldPrefix: 'Holidays',
+    lineWidth: 1,
+    lineStyle: LineStyle.Dashed,
+    colorAlpha: 0.66
+  }
+];
+
+const REPORT_STORAGE_KEY = 'wb-front:seasonality-report:selection';
+
+const getStorage = () => {
+  if (typeof window === 'undefined') return null;
+  try {
+    return window.localStorage;
+  } catch (error) {
+    return null;
+  }
+};
+
+const normalizeStoredVisibility = (value) => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+
+  return Object.entries(value).reduce((acc, [key, isVisible]) => {
+    if (typeof key === 'string' && typeof isVisible === 'boolean') {
+      acc[key] = isVisible;
+    }
+    return acc;
+  }, {});
+};
+
+const loadReportSelection = () => {
+  const storage = getStorage();
+  if (!storage) return null;
+
+  try {
+    const raw = storage.getItem(REPORT_STORAGE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch (error) {
+    return null;
+  }
+};
+
+const savedReportSelection = loadReportSelection();
+const resolveSavedMetric = (metricId) => (
+  metricOptions.some(metric => metric.id === metricId) ? metricId : metricOptions[0].id
+);
+const resolveSavedLayer = (layerId) => (
+  layerOptions.some(layer => layer.id === layerId) ? layerId : layerOptions[0].id
+);
+
+const loading = ref(false);
+const errorMessage = ref('');
+const seasonGroups = ref([]);
+const activeMetric = ref(resolveSavedMetric(savedReportSelection?.activeMetric));
+const activeLayer = ref(resolveSavedLayer(savedReportSelection?.activeLayer));
+const visibleBySeriesId = ref(normalizeStoredVisibility(savedReportSelection?.visibleBySeriesId));
+const seriesDefinitions = ref([]);
+const chartContainer = ref(null);
+const chartShell = ref(null);
+const todayAxisState = ref({
+  visible: false,
+  left: 0
+});
+const crosshairAxisState = ref({
+  visible: false,
+  left: 0,
+  title: ''
+});
+const tooltipState = ref({
+  visible: false,
+  left: 0,
+  top: 0,
+  title: '',
+  rows: []
+});
+
+let chartInstance = null;
+let resizeObserver = null;
+let todayAxisRangeHandler = null;
+
+const activeMetricLabel = computed(() => (
+  metricOptions.find(metric => metric.id === activeMetric.value)?.label ?? ''
+));
+
+const hasReportData = computed(() => seasonGroups.value.length > 0);
+
+const toNumberOrNull = (value) => {
+  const numberValue = Number(value);
+  return Number.isFinite(numberValue) ? numberValue : null;
+};
+
+const normalizeMonthDayKey = (value) => {
+  const normalized = String(value ?? '').trim();
+  if (/^\d{2}-\d{2}$/.test(normalized)) return normalized;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(normalized)) return normalized.slice(5, 10);
+  return '';
+};
+
+const toChartDate = (monthDay) => {
+  const normalized = normalizeMonthDayKey(monthDay);
+  return normalized ? `${CHART_YEAR}-${normalized}` : '';
+};
+
+const getCurrentChartDate = () => {
+  const currentDate = new Date();
+  const month = String(currentDate.getMonth() + 1).padStart(2, '0');
+  const day = String(currentDate.getDate()).padStart(2, '0');
+  return `${CHART_YEAR}-${month}-${day}`;
+};
+
+const toTimeKey = (timeValue) => {
+  if (typeof timeValue === 'string') return timeValue;
+  if (typeof timeValue === 'number') {
+    const dateValue = new Date(timeValue * 1000);
+    return [
+      dateValue.getFullYear(),
+      String(dateValue.getMonth() + 1).padStart(2, '0'),
+      String(dateValue.getDate()).padStart(2, '0')
+    ].join('-');
+  }
+  if (timeValue && typeof timeValue === 'object') {
+    const {year, month, day} = timeValue;
+    if (Number.isFinite(year) && Number.isFinite(month) && Number.isFinite(day)) {
+      return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    }
+  }
+  return '';
+};
+
+const formatDateLabel = (timeValue) => {
+  const timeKey = toTimeKey(timeValue);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(timeKey)) return timeKey;
+  return `${timeKey.slice(8, 10)}.${timeKey.slice(5, 7)}`;
+};
+
+const formatNumber = (value) => {
+  if (!Number.isFinite(value)) return '—';
+  return Number(value).toLocaleString('ru-RU', {
+    minimumFractionDigits: Number.isInteger(value) ? 0 : 2,
+    maximumFractionDigits: Number.isInteger(value) ? 0 : 2
+  });
+};
+
+const toSnakeField = (layerId, metricId) => `${layerId}_${metricId}`;
+
+const getPointValue = (point, layer, metric) => {
+  const camelField = `${layer.fieldPrefix}${metric.fieldSuffix}`;
+  const snakeField = toSnakeField(layer.id, metric.id);
+  return toNumberOrNull(point?.[camelField] ?? point?.[snakeField]);
+};
+
+const formatCategoryLabel = (category) => {
+  const label = String(category ?? '').trim();
+  return label ? label.replace(/_/g, ' ') : 'Без категории';
+};
+
+const hexToRgba = (hex, alpha = 1) => {
+  const normalized = String(hex).replace('#', '');
+  const full = normalized.length === 3
+    ? normalized.split('').map(char => `${char}${char}`).join('')
+    : normalized;
+  const value = Number.parseInt(full, 16);
+  if (!Number.isFinite(value)) return hex;
+  const red = (value >> 16) & 255;
+  const green = (value >> 8) & 255;
+  const blue = value & 255;
+  return `rgba(${red}, ${green}, ${blue}, ${alpha})`;
+};
+
+const normalizePoint = (row) => ({
+  SeasonDate: String(row?.SeasonDate ?? row?.seasonDate ?? row?.season_date ?? ''),
+  YearlyRevenue: toNumberOrNull(row?.YearlyRevenue ?? row?.yearlyRevenue ?? row?.yearly_revenue),
+  YearlySales: toNumberOrNull(row?.YearlySales ?? row?.yearlySales ?? row?.yearly_sales),
+  YearlyPws: toNumberOrNull(row?.YearlyPws ?? row?.yearlyPws ?? row?.yearly_pws),
+  HolidaysRevenue: toNumberOrNull(row?.HolidaysRevenue ?? row?.holidaysRevenue ?? row?.holidays_revenue),
+  HolidaysSales: toNumberOrNull(row?.HolidaysSales ?? row?.holidaysSales ?? row?.holidays_sales),
+  HolidaysPws: toNumberOrNull(row?.HolidaysPws ?? row?.holidaysPws ?? row?.holidays_pws),
+  HolidayName: row?.HolidayName ?? row?.holidayName ?? row?.holiday_name ?? '',
+  SeasonRevenue: toNumberOrNull(row?.SeasonRevenue ?? row?.seasonRevenue ?? row?.season_revenue),
+  SeasonSales: toNumberOrNull(row?.SeasonSales ?? row?.seasonSales ?? row?.season_sales),
+  SeasonPws: toNumberOrNull(row?.SeasonPws ?? row?.seasonPws ?? row?.season_pws)
+});
+
+const normalizeReportPayload = (payload) => {
+  const rows = Array.isArray(payload) ? payload : [];
+  if (rows.length === 0) return [];
+
+  const groupedRows = new Map();
+  rows.forEach(item => {
+    const category = String(item?.Category ?? item?.category ?? '').trim();
+    const points = Array.isArray(item?.Points ?? item?.points)
+      ? (item.Points ?? item.points)
+      : [item];
+
+    const targetCategory = category || 'Без категории';
+    if (!groupedRows.has(targetCategory)) {
+      groupedRows.set(targetCategory, []);
+    }
+
+    points.forEach(point => {
+      const normalized = normalizePoint(point);
+      if (normalizeMonthDayKey(normalized.SeasonDate)) {
+        groupedRows.get(targetCategory).push(normalized);
+      }
+    });
+  });
+
+  return Array.from(groupedRows.entries())
+    .map(([category, points]) => ({
+      category,
+      label: formatCategoryLabel(category),
+      points: points.sort((a, b) => normalizeMonthDayKey(a.SeasonDate).localeCompare(normalizeMonthDayKey(b.SeasonDate)))
+    }))
+    .filter(group => group.points.length > 0);
+};
+
+const createChartOptions = (container) => ({
+  width: Math.max(container.clientWidth, 1),
+  height: Math.max(container.clientHeight, 1),
+  layout: {
+    background: {type: ColorType.Solid, color: 'transparent'},
+    textColor: '#2f2f2f',
+    fontFamily: 'inherit',
+    fontSize: 11,
+    attributionLogo: false
+  },
+  grid: {
+    vertLines: {visible: false},
+    horzLines: {visible: false}
+  },
+  rightPriceScale: {visible: false},
+  leftPriceScale: {
+    visible: true,
+    borderVisible: false,
+    minimumWidth: 52,
+    scaleMargins: {top: 0.08, bottom: 0.08}
+  },
+  timeScale: {
+    borderVisible: false,
+    timeVisible: false,
+    secondsVisible: false,
+    tickMarkFormatter: formatDateLabel
+  },
+  crosshair: {
+    mode: CrosshairMode.Normal,
+    vertLine: {
+      color: 'rgba(1, 105, 204, 0.25)',
+      width: 1,
+      style: LineStyle.Solid,
+      labelVisible: false
+    },
+    horzLine: {
+      visible: false,
+      labelVisible: false
+    }
+  }
+});
+
+const destroyChart = () => {
+  if (chartInstance && todayAxisRangeHandler) {
+    chartInstance.timeScale().unsubscribeVisibleTimeRangeChange(todayAxisRangeHandler);
+    todayAxisRangeHandler = null;
+  }
+  if (resizeObserver) {
+    resizeObserver.disconnect();
+    resizeObserver = null;
+  }
+  if (chartInstance) {
+    chartInstance.remove();
+    chartInstance = null;
+  }
+  seriesDefinitions.value = [];
+  todayAxisState.value.visible = false;
+  crosshairAxisState.value.visible = false;
+  tooltipState.value.visible = false;
+};
+
+const updateTodayAxisPosition = () => {
+  const container = chartContainer.value;
+  const shell = chartShell.value;
+  if (!chartInstance || !container || !shell) {
+    todayAxisState.value.visible = false;
+    return;
+  }
+
+  const coordinate = chartInstance.timeScale().timeToCoordinate(getCurrentChartDate());
+  if (!Number.isFinite(coordinate)) {
+    todayAxisState.value.visible = false;
+    return;
+  }
+
+  const chartRect = container.getBoundingClientRect();
+  const shellRect = shell.getBoundingClientRect();
+  const left = coordinate + getLeftPriceScaleWidth() + chartRect.left - shellRect.left;
+
+  todayAxisState.value = {
+    visible: coordinate >= 0 && coordinate <= container.clientWidth,
+    left
+  };
+};
+
+const getLeftPriceScaleWidth = () => {
+  try {
+    return chartInstance?.priceScale?.('left')?.width?.() ?? 0;
+  } catch (error) {
+    return 0;
+  }
+};
+
+const resolveAxisLabelLeft = (timeValue) => {
+  const container = chartContainer.value;
+  const shell = chartShell.value;
+  if (!chartInstance || !container || !shell) return null;
+
+  const coordinate = chartInstance.timeScale().timeToCoordinate(timeValue);
+  if (!Number.isFinite(coordinate)) return null;
+
+  const chartRect = container.getBoundingClientRect();
+  const shellRect = shell.getBoundingClientRect();
+  return coordinate + getLeftPriceScaleWidth() + chartRect.left - shellRect.left;
+};
+
+const buildSeriesDefinitions = () => {
+  const metric = metricOptions.find(item => item.id === activeMetric.value) ?? metricOptions[0];
+  const selectedLayer = layerOptions.find(layer => layer.id === activeLayer.value) ?? layerOptions[0];
+
+  return seasonGroups.value.flatMap((group, categoryIndex) => {
+    const baseColor = CATEGORY_COLORS[categoryIndex % CATEGORY_COLORS.length];
+    return [selectedLayer]
+      .map(layer => {
+        const data = group.points
+          .map(point => ({
+            time: toChartDate(point.SeasonDate),
+            value: getPointValue(point, layer, metric)
+          }))
+          .filter(point => point.time && Number.isFinite(point.value));
+
+        if (data.length === 0) return null;
+
+        const id = `${group.category}:${layer.id}:${metric.id}`;
+        return {
+          id,
+          label: `${group.label} | ${layer.label}`,
+          color: hexToRgba(baseColor, layer.colorAlpha),
+          topFillColor1: hexToRgba(baseColor, 0.2),
+          topFillColor2: hexToRgba(baseColor, 0.03),
+          bottomColor: hexToRgba(baseColor, 0.62),
+          lineWidth: layer.lineWidth,
+          lineStyle: layer.lineStyle,
+          lineType: layer.id === 'season' ? LineType.Curved : LineType.Simple,
+          data,
+          visible: Object.prototype.hasOwnProperty.call(visibleBySeriesId.value, id)
+            ? visibleBySeriesId.value[id]
+            : true,
+          series: null
+        };
+      })
+      .filter(Boolean);
+  });
+};
+
+const updateTooltipPosition = (point) => {
+  const shell = chartShell.value;
+  const container = chartContainer.value;
+  if (!shell || !container || !point) return {left: 0, top: 0};
+
+  const shellRect = shell.getBoundingClientRect();
+  const chartRect = container.getBoundingClientRect();
+  const offset = 12;
+  const tooltipWidth = 240;
+  const tooltipHeight = 180;
+
+  let left = point.x + chartRect.left - shellRect.left + offset;
+  let top = point.y + chartRect.top - shellRect.top + offset;
+
+  if (left + tooltipWidth > shell.clientWidth) {
+    left = point.x + chartRect.left - shellRect.left - tooltipWidth - offset;
+  }
+  if (top + tooltipHeight > shell.clientHeight) {
+    top = point.y + chartRect.top - shellRect.top - tooltipHeight - offset;
+  }
+
+  return {
+    left: Math.max(0, left),
+    top: Math.max(0, top)
+  };
+};
+
+const handleCrosshairMove = (param) => {
+  const container = chartContainer.value;
+  if (!container || !param?.time || !param?.point) {
+    crosshairAxisState.value.visible = false;
+    tooltipState.value.visible = false;
+    return;
+  }
+
+  if (
+    param.point.x < 0 ||
+    param.point.y < 0 ||
+    param.point.x > container.clientWidth ||
+    param.point.y > container.clientHeight
+  ) {
+    crosshairAxisState.value.visible = false;
+    tooltipState.value.visible = false;
+    return;
+  }
+
+  const axisLeft = resolveAxisLabelLeft(param.time);
+  crosshairAxisState.value = {
+    visible: axisLeft !== null,
+    left: axisLeft ?? 0,
+    title: formatDateLabel(param.time)
+  };
+
+  const rows = seriesDefinitions.value
+    .filter(item => item.visible && item.series)
+    .map(item => {
+      const seriesData = param.seriesData?.get(item.series);
+      const value = toNumberOrNull(seriesData?.value ?? seriesData?.close);
+      if (value === null) return null;
+      return {
+        id: item.id,
+        label: item.label,
+        color: item.color,
+        value: formatNumber(value)
+      };
+    })
+    .filter(Boolean);
+
+  if (rows.length === 0) {
+    tooltipState.value.visible = false;
+    return;
+  }
+
+  const position = updateTooltipPosition(param.point);
+  tooltipState.value = {
+    visible: true,
+    left: position.left,
+    top: position.top,
+    title: formatDateLabel(param.time),
+    rows
+  };
+};
+
+const renderChart = async () => {
+  await nextTick();
+  const container = chartContainer.value;
+  if (!container || !hasReportData.value) {
+    destroyChart();
+    return;
+  }
+
+  destroyChart();
+
+  chartInstance = createChart(container, createChartOptions(container));
+  resizeObserver = new ResizeObserver((entries) => {
+    const entry = entries[0];
+    if (!entry || !chartInstance) return;
+    const width = Math.floor(entry.contentRect.width);
+    const height = Math.floor(entry.contentRect.height);
+    if (width > 0 && height > 0) {
+      chartInstance.resize(width, height);
+      requestAnimationFrame(updateTodayAxisPosition);
+    }
+  });
+  resizeObserver.observe(container);
+
+  const definitions = buildSeriesDefinitions();
+  definitions.forEach((item, index) => {
+    const series = chartInstance.addBaselineSeries({
+      baseValue: {
+        type: 'price',
+        price: 0
+      },
+      topLineColor: item.color,
+      bottomLineColor: item.bottomColor,
+      topFillColor1: item.topFillColor1,
+      topFillColor2: item.topFillColor2,
+      bottomFillColor1: 'rgba(0, 0, 0, 0)',
+      bottomFillColor2: 'rgba(0, 0, 0, 0)',
+      lineWidth: item.lineWidth,
+      lineStyle: item.lineStyle,
+      lineType: item.lineType,
+      priceScaleId: 'left',
+      priceFormat: {type: 'price', precision: 2, minMove: 0.01},
+      lastValueVisible: false,
+      priceLineVisible: false
+    });
+    if (index === 0) {
+      series.createPriceLine({
+        price: 0,
+        color: ZERO_AXIS_COLOR,
+        lineWidth: 1,
+        lineStyle: LineStyle.Solid,
+        axisLabelVisible: true,
+        title: '0'
+      });
+    }
+    series.setData(item.data);
+    series.applyOptions({visible: item.visible});
+    item.series = series;
+  });
+
+  seriesDefinitions.value = definitions;
+  chartInstance.subscribeCrosshairMove(handleCrosshairMove);
+  todayAxisRangeHandler = () => updateTodayAxisPosition();
+  chartInstance.timeScale().subscribeVisibleTimeRangeChange(todayAxisRangeHandler);
+  chartInstance.timeScale().fitContent();
+  requestAnimationFrame(updateTodayAxisPosition);
+};
+
+const loadReport = async () => {
+  loading.value = true;
+  errorMessage.value = '';
+  try {
+    const response = await api.get('/api/seasons/report');
+    seasonGroups.value = normalizeReportPayload(response?.data);
+  } catch (error) {
+    console.error('Ошибка при получении отчета сезонности:', error);
+    errorMessage.value = 'Не удалось загрузить сезонность';
+    seasonGroups.value = [];
+  } finally {
+    loading.value = false;
+    await renderChart();
+  }
+};
+
+const saveReportSelection = () => {
+  const storage = getStorage();
+  if (!storage) return;
+
+  try {
+    storage.setItem(REPORT_STORAGE_KEY, JSON.stringify({
+      version: 1,
+      activeMetric: activeMetric.value,
+      activeLayer: activeLayer.value,
+      visibleBySeriesId: visibleBySeriesId.value
+    }));
+  } catch (error) {
+    // noop
+  }
+};
+
+const setMetric = (metricId) => {
+  activeMetric.value = metricId;
+};
+
+const setLayer = (layerId) => {
+  activeLayer.value = layerOptions.some(layer => layer.id === layerId)
+    ? layerId
+    : layerOptions[0].id;
+};
+
+const toggleSeries = (item) => {
+  const nextVisible = !item.visible;
+  visibleBySeriesId.value = {
+    ...visibleBySeriesId.value,
+    [item.id]: nextVisible
+  };
+  item.visible = nextVisible;
+  if (item.series) {
+    item.series.applyOptions({visible: nextVisible});
+  }
+};
+
+onMounted(() => {
+  loadReport();
+});
+
+onBeforeUnmount(() => {
+  destroyChart();
+});
+
+watch([activeMetric, activeLayer], () => {
+  renderChart();
+});
+
+watch([activeMetric, activeLayer, visibleBySeriesId], saveReportSelection, {deep: true});
+</script>
+
+<template>
+  <section class="seasonality-report">
+    <div class="seasonality-report-head">
+      <h2 class="title-charts-container">
+        Сезонность
+        <span>{{ activeMetricLabel }}</span>
+      </h2>
+      <div class="controls-row seasonality-report-controls">
+        <div class="seasonality-report-control-group">
+          <button
+            v-for="metric in metricOptions"
+            :key="metric.id"
+            :class="{ active: activeMetric === metric.id }"
+            type="button"
+            @click="setMetric(metric.id)"
+          >
+            {{ metric.label }}
+          </button>
+        </div>
+        <div class="seasonality-report-control-group">
+          <button
+            v-for="layer in layerOptions"
+            :key="layer.id"
+            :class="{ active: activeLayer === layer.id }"
+            type="button"
+            @click="setLayer(layer.id)"
+          >
+            {{ layer.label }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="loading" class="seasonality-report-state">Загружаем...</div>
+    <div v-else-if="errorMessage" class="seasonality-report-state seasonality-report-state--error">
+      {{ errorMessage }}
+    </div>
+    <div v-else-if="!hasReportData" class="seasonality-report-state">Данные сезонности не найдены</div>
+    <div v-else class="seasonality-report-layout">
+      <div ref="chartShell" class="seasonality-report-chart-shell">
+        <div ref="chartContainer" class="seasonality-report-chart"></div>
+        <div
+          class="seasonality-report-today-axis"
+          :class="{ 'seasonality-report-today-axis--visible': todayAxisState.visible }"
+          :style="{ left: `${todayAxisState.left}px` }"
+          aria-hidden="true"
+        >
+          <span class="seasonality-report-today-axis-label">{{ formatDateLabel(getCurrentChartDate()) }}</span>
+        </div>
+        <div
+          class="seasonality-report-crosshair-axis-label"
+          :class="{ 'seasonality-report-crosshair-axis-label--visible': crosshairAxisState.visible }"
+          :style="{ left: `${crosshairAxisState.left}px` }"
+          aria-hidden="true"
+        >
+          {{ crosshairAxisState.title }}
+        </div>
+        <div
+          class="seasonality-report-tooltip"
+          :class="{ 'seasonality-report-tooltip--visible': tooltipState.visible }"
+          :style="{ left: `${tooltipState.left}px`, top: `${tooltipState.top}px` }"
+        >
+          <div class="seasonality-report-tooltip-title">{{ tooltipState.title }}</div>
+          <div v-for="row in tooltipState.rows" :key="row.id" class="seasonality-report-tooltip-row">
+            <span class="seasonality-report-tooltip-name">
+              <span class="seasonality-report-swatch" :style="{ backgroundColor: row.color }"></span>
+              {{ row.label }}
+            </span>
+            <span class="seasonality-report-tooltip-value">{{ row.value }}</span>
+          </div>
+        </div>
+      </div>
+      <div v-if="seriesDefinitions.length" class="seasonality-report-legend">
+        <button
+          v-for="item in seriesDefinitions"
+          :key="item.id"
+          class="seasonality-report-legend-item"
+          :class="{ 'seasonality-report-legend-item--hidden': !item.visible }"
+          type="button"
+          :aria-pressed="item.visible"
+          @click="toggleSeries(item)"
+        >
+          <span class="seasonality-report-swatch" :style="{ backgroundColor: item.color }"></span>
+          <span>{{ item.label }}</span>
+        </button>
+      </div>
+    </div>
+  </section>
+</template>

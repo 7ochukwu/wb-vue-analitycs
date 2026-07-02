@@ -12,6 +12,8 @@
   },
   "dependencies": {
     "@directus/sdk": "^15.0.2",
+    "@fontsource/jetbrains-mono": "^5.2.8",
+    "@laragear/webpass": "^2.1.2",
     "@vuepic/vue-datepicker": "^8.2.0",
     "axios": "^1.6.7",
     "cors": "^2.8.5",
