@@ -561,7 +561,8 @@ const formatTooltipDate = (timeKey) => {
   return new Intl.DateTimeFormat('ru-RU', {
     day: '2-digit',
     month: 'short',
-    year: 'numeric'
+    year: '2-digit',
+    weekday: 'short'
   }).format(parsed);
 };
 
