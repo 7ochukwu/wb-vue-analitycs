@@ -106,6 +106,10 @@
                 <span v-if="isBuyoutLoading(row)">...</span>
                 <span v-else>{{ formatCurrency(getDisplayCommissionTotal(dayRow)) }}</span>
               </td>
+              <td v-else-if="columnId === 'commissionPercent'" class="num">
+                <span v-if="isBuyoutLoading(row)">...</span>
+                <span v-else>{{ formatPercent(getCommissionPercentValue(dayRow), 1) }}</span>
+              </td>
               <td v-else-if="columnId === 'profit'" class="num" :style="getAnalyticsDrawerHeatStyle('profit', getProfitValue(dayRow))">
                 <span v-if="isBuyoutLoading(row)">...</span>
                 <span v-else>{{ formatCurrency(getProfitValue(dayRow)) }}</span>
@@ -184,6 +188,7 @@ const {
   getProfitPerUnitValue,
   getMarginValue,
   getDisplayCommissionTotal,
+  getCommissionPercentValue,
   getBuyoutAverage,
   getBuyoutError,
   isBuyoutLoading
@@ -197,6 +202,7 @@ const analyticsDrawerColumnsOptions = [
   {id: 'avgPrice', label: 'Цена'},
   {id: 'adSpend', label: 'Реклама'},
   {id: 'commission', label: 'Комиссия'},
+  {id: 'commissionPercent', label: '% Комиссия'},
   {id: 'profit', label: 'Прибыль'},
   {id: 'profitPerUnit', label: 'Прибыль за ед.'},
   {id: 'buyoutPercent', label: '% выкупа'},
