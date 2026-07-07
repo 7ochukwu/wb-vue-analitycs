@@ -1623,6 +1623,22 @@ body.analytics-column-resize-active {
   overflow: hidden;
   animation: analytics-drawer-in 0.2s ease-out;
 }
+.analytics-drawer-resizer {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  cursor: col-resize;
+  z-index: 2;
+  user-select: none;
+  background: transparent;
+  transition: background 0.15s ease;
+}
+.analytics-drawer-resizer:hover,
+.analytics-drawer-resizer:active {
+  background: rgba(47, 107, 255, 0.12);
+}
 .analytics-drawer-close {
   position: absolute;
   top: 10px;

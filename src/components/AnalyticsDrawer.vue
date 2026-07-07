@@ -1,6 +1,10 @@
 <template>
   <div v-if="open && row" class="analytics-drawer-backdrop" @click.self="$emit('close')">
-    <aside class="analytics-drawer" role="dialog" aria-modal="true" aria-labelledby="analytics-drawer-title">
+    <aside class="analytics-drawer" role="dialog" aria-modal="true" aria-labelledby="analytics-drawer-title" :style="drawerStyle">
+      <div
+        class="analytics-drawer-resizer"
+        @pointerdown.stop.prevent="startDrawerResize"
+      ></div>
       <button class="analytics-drawer-close" type="button" @click="$emit('close')" aria-label="Закрыть">
         ×
       </button>
@@ -156,6 +160,77 @@ const props = defineProps({
 defineEmits(['close']);
 
 const externalMode = props.orders !== null;
+
+const DRAWER_WIDTH_STORAGE_KEY = 'wb-front:analytics:drawer-width';
+const DRAWER_MIN_WIDTH = 360;
+const DRAWER_DEFAULT_WIDTH = 50; // vw
+
+const loadDrawerWidth = () => {
+  try {
+    const raw = localStorage.getItem(DRAWER_WIDTH_STORAGE_KEY);
+    const value = Number(raw);
+    return Number.isFinite(value) && value >= 10 ? value : DRAWER_DEFAULT_WIDTH;
+  } catch (e) {
+    return DRAWER_DEFAULT_WIDTH;
+  }
+};
+
+const drawerWidthVw = ref(loadDrawerWidth());
+const drawerResize = ref(null); // { startX, startWidth }
+const drawerResizePointerId = ref(null);
+
+const drawerStyle = computed(() => ({
+  width: `${drawerWidthVw.value}vw`,
+  minWidth: `${DRAWER_MIN_WIDTH}px`
+}));
+
+const saveDrawerWidth = () => {
+  try {
+    localStorage.setItem(DRAWER_WIDTH_STORAGE_KEY, String(drawerWidthVw.value));
+  } catch (e) {
+    // ignore
+  }
+};
+
+const startDrawerResize = (event) => {
+  const clientX = event?.clientX;
+  if (!Number.isFinite(clientX)) return;
+  drawerResizePointerId.value = event?.pointerId ?? null;
+  drawerResize.value = {
+    startX: clientX,
+    startWidth: drawerWidthVw.value
+  };
+  event?.target?.setPointerCapture?.(event?.pointerId);
+};
+
+const moveDrawerResize = (event) => {
+  if (!drawerResize.value) return;
+  const clientX = event?.clientX;
+  if (!Number.isFinite(clientX)) return;
+  const deltaX = drawerResize.value.startX - clientX;
+  const vw = window.innerWidth / 100;
+  if (vw <= 0) return;
+  const deltaVw = deltaX / vw;
+  const newWidth = drawerResize.value.startWidth + deltaVw;
+  drawerWidthVw.value = Math.max(10, Math.min(90, Math.round(newWidth)));
+};
+
+const finishDrawerResize = () => {
+  if (!drawerResize.value) return;
+  drawerResize.value = null;
+  drawerResizePointerId.value = null;
+  saveDrawerWidth();
+};
+
+const handleDrawerResizePointerMove = (event) => {
+  if (event?.pointerId !== drawerResizePointerId.value) return;
+  moveDrawerResize(event);
+};
+
+const handleDrawerResizePointerUp = (event) => {
+  if (event?.pointerId !== drawerResizePointerId.value) return;
+  finishDrawerResize();
+};
 
 const engine = useAnalyticsEngine({
   startDate: () => props.startDate,
@@ -521,9 +596,15 @@ onMounted(() => {
   analyticsDrawerColumnOrderIds.value = saved.order;
   visibleAnalyticsDrawerColumnIds.value = saved.visible;
   document.addEventListener('pointerdown', handleColumnsSettingsOutsidePointerDown);
+  window.addEventListener('pointermove', handleDrawerResizePointerMove);
+  window.addEventListener('pointerup', handleDrawerResizePointerUp);
+  window.addEventListener('pointercancel', finishDrawerResize);
 });
 
 onBeforeUnmount(() => {
   document.removeEventListener('pointerdown', handleColumnsSettingsOutsidePointerDown);
+  window.removeEventListener('pointermove', handleDrawerResizePointerMove);
+  window.removeEventListener('pointerup', handleDrawerResizePointerUp);
+  window.removeEventListener('pointercancel', finishDrawerResize);
 });
 </script>
