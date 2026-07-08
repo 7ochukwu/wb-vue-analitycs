@@ -106,6 +106,10 @@
               >
                 {{ formatCurrency(getAdSpendValue(dayRow)) }}
               </td>
+              <td v-else-if="columnId === 'buyoutOrderSum'" class="num">
+                <span v-if="isBuyoutLoading(row)">...</span>
+                <span v-else>{{ formatCurrency(getBuyoutOrderSum(dayRow)) }}</span>
+              </td>
               <td v-else-if="columnId === 'commission'" class="num">
                 <span v-if="isBuyoutLoading(row)">...</span>
                 <span v-else>{{ formatCurrency(getDisplayCommissionTotal(dayRow)) }}</span>
@@ -259,6 +263,7 @@ const {
   getColumnHeatStats,
   getAdSpendValue,
   getAddToCartPercentValue,
+  getBuyoutOrderSum,
   getProfitValue,
   getProfitPerUnitValue,
   getMarginValue,
@@ -276,6 +281,7 @@ const analyticsDrawerColumnsOptions = [
   {id: 'cartCount', label: 'Корзины'},
   {id: 'avgPrice', label: 'Цена'},
   {id: 'adSpend', label: 'Реклама'},
+  {id: 'buyoutOrderSum', label: 'Сумма'},
   {id: 'commission', label: 'Комиссия'},
   {id: 'commissionPercent', label: '% Комиссия'},
   {id: 'profit', label: 'Прибыль'},
