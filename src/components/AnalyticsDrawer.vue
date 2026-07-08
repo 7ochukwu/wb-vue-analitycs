@@ -281,7 +281,7 @@ const analyticsDrawerColumnsOptions = [
   {id: 'cartCount', label: 'Корзины'},
   {id: 'avgPrice', label: 'Цена'},
   {id: 'adSpend', label: 'Реклама'},
-  {id: 'buyoutOrderSum', label: 'Сумма'},
+  {id: 'buyoutOrderSum', label: 'Оборот'},
   {id: 'commission', label: 'Комиссия'},
   {id: 'commissionPercent', label: '% Комиссия'},
   {id: 'profit', label: 'Прибыль'},
