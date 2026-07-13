@@ -50,11 +50,8 @@ const loadData = async () => {
   errorMessage.value = '';
 
   try {
-    const today = new Date();
-    const end = today.toISOString().slice(0, 10);
-    const start = new Date(today);
-    start.setFullYear(start.getFullYear() - 1);
-    const startStr = start.toISOString().slice(0, 10);
+    const end = new Date().toISOString().slice(0, 10);
+    const startStr = '2024-01-01';
 
     const response = await api.get('/api/analytics/sales-chart', {
       params: {startDate: startStr, endDate: end}
