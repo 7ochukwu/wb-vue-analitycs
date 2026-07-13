@@ -63,6 +63,7 @@
         <div class="prod-buttons warehouse_btn">
           <button @click="handleSalesClick">Продажи</button>
           <button @click="handleSeasonalityClick">Сезонность</button>
+          <button @click="handleFlowClick">Флоу</button>
         </div>
       </div>
       <div class="bots-section left-side-widgets">
@@ -80,6 +81,7 @@
                       @set-range="handleSalesDate"
                       @drawer-opened="pendingDrawerNmId = null" />
       <SeasonalityReport v-else-if="showSeasonalityReport" />
+      <FlowReport v-else-if="showFlowReport" />
       <div v-else-if="showCharts" class="prod-charts-wrapper">
         <h2 class="title-charts-container">
           Остатки
@@ -294,6 +296,7 @@ import chartjs from './components/chartjs.vue';
 import SalesAnalytics from './components/SalesAnalytics.vue';
 import AnalyticsDrawer from './components/AnalyticsDrawer.vue';
 import SeasonalityReport from './components/SeasonalityReport.vue';
+import FlowReport from './components/FlowReport.vue';
 import AuthScreen from './components/AuthScreen.vue';
 import '@vuepic/vue-datepicker/dist/main.css';
 import {subMonths, startOfDay, endOfDay,} from 'date-fns';
@@ -306,6 +309,7 @@ const pendingDrawerNmId = ref(null);
 const chartsDrawerOpen = ref(false);
 const chartsDrawerDate = ref('');
 const showSeasonalityReport = ref(false);
+const showFlowReport = ref(false);
 const selectedProductId = ref(51); // Изначальное значение ProductID
 const selectedProductIdWarehouses = ref(46);
 const selectedTitle = ref('REZ-black'); // Реактивная переменная для заголовка
@@ -362,6 +366,7 @@ const seasonalityHorizon = ref(seasonalityHorizonOptions[0]);
 const currentView = computed(() => {
   if (showSeasonalityReport.value) return 'seasonality';
   if (showAnalytics.value) return 'analytics';
+  if (showFlowReport.value) return 'flow';
   return showCharts.value ? 'product' : 'warehouse';
 });
 const calendarModel = computed({
@@ -504,6 +509,11 @@ const applyViewSelection = (saved) => {
     showSeasonalityReport.value = false;
     showAnalytics.value = true;
     showCharts.value = false;
+  } else if (nextView === 'flow') {
+    showSeasonalityReport.value = false;
+    showAnalytics.value = false;
+    showCharts.value = false;
+    showFlowReport.value = true;
   } else if (nextView === 'warehouse') {
     showSeasonalityReport.value = false;
     showAnalytics.value = false;
@@ -858,6 +868,14 @@ const handleSeasonalityClick = () => {
   showSeasonalityReport.value = true;
   showAnalytics.value = false;
   showCharts.value = false;
+  showFlowReport.value = false;
+};
+
+const handleFlowClick = () => {
+  showFlowReport.value = true;
+  showAnalytics.value = false;
+  showCharts.value = false;
+  showSeasonalityReport.value = false;
 };
 
 const handleChartDate = (selectedDates) => {
@@ -956,5 +974,5 @@ ensureDefaultSalesDateRange();
 
 watch([selectedProductId, selectedTitle, chartStartDate, chartEndDate, aggregationMode, seasonalityHorizon], saveSelection);
 watch([salesStartDate, salesEndDate], saveAnalyticsSelection);
-watch([showCharts, showAnalytics, showSeasonalityReport, selectedProductIdWarehouses, selectedWarehouseTitle], saveViewSelection);
+watch([showCharts, showAnalytics, showSeasonalityReport, showFlowReport, selectedProductIdWarehouses, selectedWarehouseTitle], saveViewSelection);
 </script>
