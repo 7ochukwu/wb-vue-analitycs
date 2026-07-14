@@ -11,27 +11,70 @@ const chartContainer = ref(null);
 const loading = ref(false);
 const errorMessage = ref('');
 const rawData = ref([]);
+const aggregationMode = ref('1d');
 let chart = null;
 let areaSeries = null;
 
-const hasData = computed(() => rawData.value.length > 0);
-
-const chartData = computed(() =>
-  rawData.value.map((item) => ({
-    time: item.FlowDate,
-    value: item.RealSalesVolume
-  }))
-);
-
-const formatRevenue = (value) => {
-  if (value == null || !isFinite(value)) return '—';
-  return Math.round(value).toLocaleString('ru-RU') + '\u00A0₽';
+const getGroupDays = (mode) => {
+  if (mode === '3d') return 3;
+  if (mode === '7d') return 7;
+  return 1;
 };
 
-const formatDateLabel = (dateStr) => {
-  if (!dateStr) return '';
-  const [y, m, d] = dateStr.split('-');
-  return `${d}.${m}.${y}`;
+const aggregatedData = computed(() => {
+  const groupDays = getGroupDays(aggregationMode.value);
+  if (groupDays === 1) {
+    return rawData.value.map((item) => ({
+      time: item.FlowDate,
+      value: Number(item.RealSalesVolume) || 0
+    }));
+  }
+
+  const sorted = [...rawData.value].sort((a, b) => a.FlowDate.localeCompare(b.FlowDate));
+  if (sorted.length === 0) return [];
+
+  const groups = [];
+  let currentStart = sorted[0].FlowDate;
+  let currentSum = 0;
+  let currentCount = 0;
+
+  const addDays = (dateStr, days) => {
+    const d = new Date(dateStr + 'T00:00:00');
+    d.setDate(d.getDate() + days);
+    return d.toISOString().slice(0, 10);
+  };
+
+  const nextStart = (start) => addDays(start, groupDays);
+
+  for (let i = 0; i < sorted.length; i++) {
+    const item = sorted[i];
+    const groupEnd = nextStart(currentStart);
+
+    if (item.FlowDate < groupEnd) {
+      currentSum += Number(item.RealSalesVolume) || 0;
+      currentCount++;
+    } else {
+      if (currentCount > 0) {
+        groups.push({time: currentStart, value: Math.round(currentSum)});
+      }
+      currentStart = item.FlowDate;
+      currentSum = Number(item.RealSalesVolume) || 0;
+      currentCount = 1;
+    }
+  }
+
+  if (currentCount > 0) {
+    groups.push({time: currentStart, value: Math.round(currentSum)});
+  }
+
+  return groups;
+});
+
+const hasData = computed(() => rawData.value.length > 0);
+
+const formatRevenue = (value) => {
+  if (value == null || !isFinite(value)) return '\u2014';
+  return Math.round(value).toLocaleString('ru-RU') + '\u00A0\u20BD';
 };
 
 const totalRevenue = computed(() => {
@@ -40,9 +83,18 @@ const totalRevenue = computed(() => {
 });
 
 const averageRevenue = computed(() => {
-  if (rawData.value.length === 0) return '—';
-  const sum = rawData.value.reduce((acc, r) => acc + (Number(r.RealSalesVolume) || 0), 0);
-  return formatRevenue(sum / rawData.value.length);
+  const agg = aggregatedData.value;
+  if (agg.length === 0) return '\u2014';
+  const sum = agg.reduce((acc, r) => acc + r.value, 0);
+  return formatRevenue(sum / agg.length);
+});
+
+const periodLabel = computed(() => {
+  const groupDays = getGroupDays(aggregationMode.value);
+  const points = aggregatedData.value.length;
+  const raw = rawData.value.length;
+  if (groupDays === 1) return `\u0414\u043D\u0435\u0439: ${raw}`;
+  return `\u041F\u0435\u0440\u0438\u043E\u0434\u043E\u0432: ${points} (\u043F\u043E ${groupDays} \u0434\u043D.)`;
 });
 
 const loadData = async () => {
@@ -60,7 +112,7 @@ const loadData = async () => {
     rawData.value = Array.isArray(response.data) ? response.data : [];
   } catch (error) {
     console.error('FlowReport error:', error);
-    errorMessage.value = 'Не удалось загрузить данные о продажах';
+    errorMessage.value = '\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0437\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u044C \u0434\u0430\u043D\u043D\u044B\u0435 \u043E \u043F\u0440\u043E\u0434\u0430\u0436\u0430\u0445';
   } finally {
     loading.value = false;
   }
@@ -101,7 +153,7 @@ const buildChart = () => {
     },
     localization: {
       locale: 'ru-RU',
-      priceFormatter: (price) => Math.round(price).toLocaleString('ru-RU') + '\u00A0₽'
+      priceFormatter: (price) => Math.round(price).toLocaleString('ru-RU') + '\u00A0\u20BD'
     }
   });
 
@@ -116,7 +168,7 @@ const buildChart = () => {
     }
   });
 
-  areaSeries.setData(chartData.value);
+  areaSeries.setData(aggregatedData.value);
   chart.timeScale().fitContent();
 };
 
@@ -141,6 +193,10 @@ const handleResize = () => {
   }, 100);
 };
 
+const setAggregation = (mode) => {
+  aggregationMode.value = mode;
+};
+
 onMounted(async () => {
   await loadData();
   await nextTick();
@@ -160,6 +216,12 @@ watch(hasData, async (val) => {
     buildChart();
   }
 });
+
+watch(aggregationMode, async () => {
+  if (!chart || !areaSeries || !hasData.value) return;
+  areaSeries.setData(aggregatedData.value);
+  chart.timeScale().fitContent();
+});
 </script>
 
 <template>
@@ -172,7 +234,15 @@ watch(hasData, async (val) => {
       <div v-if="hasData" class="flow-report-stats">
         <span class="flow-report-stat">Всего: <strong>{{ totalRevenue }}</strong></span>
         <span class="flow-report-stat">Средняя: <strong>{{ averageRevenue }}</strong></span>
-        <span class="flow-report-stat">Дней: <strong>{{ rawData.length }}</strong></span>
+        <span class="flow-report-stat">{{ periodLabel }}</span>
+      </div>
+    </div>
+
+    <div v-if="hasData" class="controls-row">
+      <div class="aggregation-controls">
+        <button :class="{ active: aggregationMode === '1d' }" @click="setAggregation('1d')">1 день</button>
+        <button :class="{ active: aggregationMode === '3d' }" @click="setAggregation('3d')">3 дня</button>
+        <button :class="{ active: aggregationMode === '7d' }" @click="setAggregation('7d')">Неделя</button>
       </div>
     </div>
 
@@ -212,6 +282,42 @@ watch(hasData, async (val) => {
 .flow-report-stat strong {
   color: #e1e4ea;
   font-weight: 600;
+}
+
+.controls-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 4px 0 8px;
+  flex-wrap: wrap;
+}
+
+.aggregation-controls {
+  display: flex;
+  gap: 4px;
+}
+
+.aggregation-controls button {
+  padding: 4px 12px;
+  border: 1px solid rgba(56, 64, 78, 0.32);
+  border-radius: 6px;
+  background: transparent;
+  color: #8b92a3;
+  font-size: 13px;
+  cursor: pointer;
+  font-family: inherit;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+
+.aggregation-controls button:hover {
+  border-color: rgba(107, 115, 131, 0.48);
+  color: #b3b9c5;
+}
+
+.aggregation-controls button.active {
+  background: rgba(1, 105, 204, 0.14);
+  border-color: #0169cc;
+  color: #4da3ff;
 }
 
 .flow-report-chart {
