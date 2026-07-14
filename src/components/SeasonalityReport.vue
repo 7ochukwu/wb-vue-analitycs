@@ -772,6 +772,11 @@ watch([activeMetric, activeLayer, visibleBySeriesId], saveReportSelection, {deep
             {{ layer.label }}
           </button>
         </div>
+        <div class="seasonality-report-control-group">
+          <button :class="{ active: aggregationMode === '1d' }" type="button" @click="setAggregation('1d')">1 день</button>
+          <button :class="{ active: aggregationMode === '3d' }" type="button" @click="setAggregation('3d')">3 дня</button>
+          <button :class="{ active: aggregationMode === '7d' }" type="button" @click="setAggregation('7d')">Неделя</button>
+        </div>
       </div>
     </div>
 
@@ -811,11 +816,6 @@ watch([activeMetric, activeLayer, visibleBySeriesId], saveReportSelection, {deep
               {{ row.label }}
             </span>
             <span class="seasonality-report-tooltip-value">{{ row.value }}</span>
-        </div>
-        <div class="seasonality-report-control-group">
-          <button :class="{ active: aggregationMode === '1d' }" type="button" @click="setAggregation('1d')">1 день</button>
-          <button :class="{ active: aggregationMode === '3d' }" type="button" @click="setAggregation('3d')">3 дня</button>
-          <button :class="{ active: aggregationMode === '7d' }" type="button" @click="setAggregation('7d')">Неделя</button>
         </div>
       </div>
       </div>
