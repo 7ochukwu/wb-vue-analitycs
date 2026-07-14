@@ -827,6 +827,7 @@ const handleProductClick = (productId, productName) => {
   showCharts.value = true; // Показываем диаграммы при выборе продукта
   showAnalytics.value = false;
   showSeasonalityReport.value = false;
+  showFlowReport.value = false;
 };
 
 const toggleWarehouse = (productId, productName) => {
@@ -837,12 +838,14 @@ const toggleWarehouse = (productId, productName) => {
   }
   showAnalytics.value = false;
   showSeasonalityReport.value = false;
+  showFlowReport.value = false;
 };
 
 const handleSalesClick = () => {
   showAnalytics.value = true;
   showCharts.value = false;
   showSeasonalityReport.value = false;
+  showFlowReport.value = false;
 };
 
 const chartsDrawerRow = computed(() => {
