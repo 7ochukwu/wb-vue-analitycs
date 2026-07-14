@@ -101,6 +101,7 @@ const visibleBySeriesId = ref(normalizeStoredVisibility(savedReportSelection?.vi
 const seriesDefinitions = ref([]);
 const chartContainer = ref(null);
 const chartShell = ref(null);
+const revenueChartContainer = ref(null);
 const todayAxisState = ref({
   visible: false,
   left: 0
@@ -272,7 +273,7 @@ const createChartOptions = (container) => ({
     vertLines: {visible: false},
     horzLines: {visible: false}
   },
-  rightPriceScale: {visible: true},
+  rightPriceScale: {visible: false},
   leftPriceScale: {
     visible: true,
     borderVisible: false,
@@ -545,24 +546,6 @@ const renderChart = async () => {
     item.series = series;
   });
 
-  const revenueDef = buildRevenueSeriesDef();
-  if (revenueDef) {
-    const revenueSeries = chartInstance.addLineSeries({
-      color: revenueDef.color,
-      lineWidth: revenueDef.lineWidth,
-      lineStyle: revenueDef.lineStyle,
-      lineType: revenueDef.lineType,
-      priceScaleId: 'right',
-      priceFormat: {type: 'price', precision: 2, minMove: 0.01},
-      lastValueVisible: true,
-      priceLineVisible: false
-    });
-    revenueSeries.setData(revenueDef.data);
-    revenueSeries.applyOptions({visible: revenueDef.visible});
-    revenueDef.series = revenueSeries;
-    definitions.push(revenueDef);
-  }
-
   seriesDefinitions.value = definitions;
   chartInstance.subscribeCrosshairMove(handleCrosshairMove);
   todayAxisRangeHandler = () => updateTodayAxisPosition();
@@ -628,10 +611,13 @@ const toggleSeries = (item) => {
 onMounted(async () => {
   loadReport();
   await loadRevenueData();
+  await nextTick();
+  buildRevenueChart();
 });
 
 onBeforeUnmount(() => {
   destroyChart();
+  destroyRevenueChart();
 });
 
 // ------ Фактическая выручка (Flow) ------
@@ -641,8 +627,9 @@ const REVENUE_LINE_COLOR = '#8a63be';
 
 const loadRevenueData = async () => {
   try {
+    const end = new Date().toISOString().slice(0, 10);
     const response = await api.get('/api/analytics/sales-chart', {
-      params: {startDate: `${CHART_YEAR}-01-01`, endDate: `${CHART_YEAR}-12-31`}
+      params: {startDate: '2024-01-01', endDate: end}
     });
     revenueData.value = Array.isArray(response.data) ? response.data : [];
   } catch (error) {
@@ -650,32 +637,69 @@ const loadRevenueData = async () => {
   }
 };
 
-const buildRevenueSeriesDef = () => {
-  if (revenueData.value.length === 0) return null;
+const revenueHasData = computed(() => revenueData.value.length > 0);
 
-  const data = revenueData.value
-    .map(item => ({
-      time: item.FlowDate,
-      value: Number(item.RealSalesVolume) || 0
-    }))
-    .filter(point => Number.isFinite(point.value));
+const buildRevenueChart = () => {
+  if (!revenueChartContainer.value || !revenueHasData.value) return;
+  destroyRevenueChart();
 
-  if (data.length === 0) return null;
+  const chartData = revenueData.value.map((item) => ({
+    time: item.FlowDate,
+    value: Number(item.RealSalesVolume) || 0
+  }));
 
-  return {
-    id: 'actual-revenue',
-    label: 'Факт. выручка',
-    color: REVENUE_LINE_COLOR,
-    topFillColor1: 'rgba(138, 99, 190, 0.14)',
-    topFillColor2: 'rgba(138, 99, 190, 0.02)',
-    bottomColor: 'rgba(138, 99, 190, 0.48)',
+  revenueChart = createChart(revenueChartContainer.value, {
+    width: revenueChartContainer.value.clientWidth,
+    height: 320,
+    layout: {
+      background: {type: ColorType.Solid, color: 'transparent'},
+      textColor: '#b3b9c5',
+      fontSize: 13,
+      fontFamily: 'Inter, -apple-system, BlinkMacSystemFont, sans-serif'
+    },
+    grid: {
+      vertLines: {color: 'rgba(56, 64, 78, 0.12)'},
+      horzLines: {color: 'rgba(56, 64, 78, 0.12)'}
+    },
+    crosshair: {
+      mode: CrosshairMode.Normal,
+      vertLine: {color: '#6c7383', style: 2, width: 1, labelBackgroundColor: '#6c7383'},
+      horzLine: {color: '#6c7383', style: 2, width: 1, labelBackgroundColor: '#6c7383'}
+    },
+    rightPriceScale: {
+      borderColor: 'rgba(56, 64, 78, 0.32)',
+      autoScale: true,
+      entireTextOnly: true
+    },
+    timeScale: {
+      borderColor: 'rgba(56, 64, 78, 0.32)',
+      timeVisible: true,
+      secondsVisible: false
+    },
+    localization: {
+      locale: 'ru-RU',
+      priceFormatter: (price) => Math.round(price).toLocaleString('ru-RU') + '\u00A0\u20BD'
+    }
+  });
+
+  revenueAreaSeries = revenueChart.addAreaSeries({
+    lineColor: '#8a63be',
     lineWidth: 2,
-    lineStyle: LineStyle.Solid,
-    lineType: LineType.Simple,
-    data,
-    visible: true,
-    series: null
-  };
+    topColor: 'rgba(138, 99, 190, 0.14)',
+    bottomColor: 'rgba(138, 99, 190, 0.02)',
+    priceFormat: {type: 'volume', precision: 0}
+  });
+
+  revenueAreaSeries.setData(chartData);
+  revenueChart.timeScale().fitContent();
+};
+
+const destroyRevenueChart = () => {
+  if (revenueChart) {
+    revenueChart.remove();
+    revenueChart = null;
+    revenueAreaSeries = null;
+  }
 };
 
 watch([activeMetric, activeLayer], () => {
@@ -771,6 +795,13 @@ watch([activeMetric, activeLayer, visibleBySeriesId], saveReportSelection, {deep
           <span>{{ item.label }}</span>
         </button>
       </div>
+    </div>
+
+    <div v-if="revenueHasData" class="seasonality-report-revenue">
+      <div class="seasonality-report-head">
+        <h2 class="title-charts-container">Фактическая выручка по дням</h2>
+      </div>
+      <div ref="revenueChartContainer" class="seasonality-report-revenue-chart"></div>
     </div>
 
   </section>
