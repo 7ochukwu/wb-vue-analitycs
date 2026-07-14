@@ -275,12 +275,12 @@ watch(aggregationMode, async () => {
 .flow-report-stats {
   display: flex;
   gap: 16px;
-  font-size: 13px;
-  color: #8b92a3;
+  font-size: 14px;
+  color: #a8b0c0;
 }
 
 .flow-report-stat strong {
-  color: #e1e4ea;
+  color: #f0f2f5;
   font-weight: 600;
 }
 
