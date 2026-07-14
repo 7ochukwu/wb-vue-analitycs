@@ -99,6 +99,7 @@ const seasonGroups = ref([]);
 const activeMetric = ref(resolveSavedMetric(savedReportSelection?.activeMetric));
 const activeLayer = ref(resolveSavedLayer(savedReportSelection?.activeLayer));
 const visibleBySeriesId = ref(normalizeStoredVisibility(savedReportSelection?.visibleBySeriesId));
+const aggregationMode = ref('1d');
 const seriesDefinitions = ref([]);
 const chartContainer = ref(null);
 const chartShell = ref(null);
@@ -389,7 +390,8 @@ const buildSeriesDefinitions = () => {
           data.push(...yearData);
         }
 
-        if (data.length === 0) return null;
+        const aggregated = aggregatePoints(data);
+        if (aggregated.length === 0) return null;
 
         const id = `${group.category}:${layer.id}:${metric.id}`;
         return {
@@ -402,7 +404,7 @@ const buildSeriesDefinitions = () => {
           lineWidth: layer.lineWidth,
           lineStyle: layer.lineStyle,
           lineType: layer.id === 'season' ? LineType.Curved : LineType.Simple,
-          data,
+          data: aggregated,
           visible: Object.prototype.hasOwnProperty.call(visibleBySeriesId.value, id)
             ? visibleBySeriesId.value[id]
             : true,
@@ -625,6 +627,57 @@ const setLayer = (layerId) => {
     : layerOptions[0].id;
 };
 
+const setAggregation = (mode) => {
+  aggregationMode.value = mode;
+};
+
+const getAggregationDays = () => {
+  if (aggregationMode.value === '3d') return 3;
+  if (aggregationMode.value === '7d') return 7;
+  return 1;
+};
+
+const aggregatePoints = (points) => {
+  const groupDays = getAggregationDays();
+  if (groupDays === 1) return points;
+
+  if (points.length === 0) return [];
+
+  const sorted = [...points].sort((a, b) => a.time.localeCompare(b.time));
+  const groups = [];
+  let currentStart = sorted[0].time;
+  let currentSum = 0;
+  let currentCount = 0;
+
+  const addDays = (dateStr, days) => {
+    const d = new Date(dateStr + 'T00:00:00');
+    d.setDate(d.getDate() + days);
+    return d.toISOString().slice(0, 10);
+  };
+
+  for (let i = 0; i < sorted.length; i++) {
+    const groupEnd = addDays(currentStart, groupDays);
+
+    if (sorted[i].time < groupEnd) {
+      currentSum += sorted[i].value;
+      currentCount++;
+    } else {
+      if (currentCount > 0) {
+        groups.push({time: currentStart, value: Math.round(currentSum)});
+      }
+      currentStart = sorted[i].time;
+      currentSum = sorted[i].value;
+      currentCount = 1;
+    }
+  }
+
+  if (currentCount > 0) {
+    groups.push({time: currentStart, value: Math.round(currentSum)});
+  }
+
+  return groups;
+};
+
 const toggleSeries = (item) => {
   const nextVisible = !item.visible;
   visibleBySeriesId.value = {
@@ -682,7 +735,7 @@ const buildRevenueSeriesDef = () => {
   };
 };
 
-watch([activeMetric, activeLayer], () => {
+watch([activeMetric, activeLayer, aggregationMode], () => {
   renderChart();
 });
 
@@ -758,8 +811,13 @@ watch([activeMetric, activeLayer, visibleBySeriesId], saveReportSelection, {deep
               {{ row.label }}
             </span>
             <span class="seasonality-report-tooltip-value">{{ row.value }}</span>
-          </div>
         </div>
+        <div class="seasonality-report-control-group">
+          <button :class="{ active: aggregationMode === '1d' }" type="button" @click="setAggregation('1d')">1 день</button>
+          <button :class="{ active: aggregationMode === '3d' }" type="button" @click="setAggregation('3d')">3 дня</button>
+          <button :class="{ active: aggregationMode === '7d' }" type="button" @click="setAggregation('7d')">Неделя</button>
+        </div>
+      </div>
       </div>
       <div v-if="seriesDefinitions.length" class="seasonality-report-legend">
         <button
