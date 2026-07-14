@@ -623,7 +623,8 @@ onBeforeUnmount(() => {
 // ------ Фактическая выручка (Flow) ------
 
 const revenueData = ref([]);
-const REVENUE_LINE_COLOR = '#8a63be';
+let revenueChart = null;
+let revenueAreaSeries = null;
 
 const loadRevenueData = async () => {
   try {
