@@ -101,6 +101,7 @@ const visibleBySeriesId = ref(normalizeStoredVisibility(savedReportSelection?.vi
 const seriesDefinitions = ref([]);
 const chartContainer = ref(null);
 const chartShell = ref(null);
+const revenueChartContainer = ref(null);
 const todayAxisState = ref({
   visible: false,
   left: 0
@@ -607,13 +608,109 @@ const toggleSeries = (item) => {
   }
 };
 
-onMounted(() => {
+onMounted(async () => {
   loadReport();
+  await loadRevenueData();
+  await nextTick();
+  buildRevenueChart();
 });
 
 onBeforeUnmount(() => {
   destroyChart();
+  destroyRevenueChart();
 });
+
+// ------ Фактическая выручка (Flow) ------
+
+const revenueData = ref([]);
+const revenueLoading = ref(false);
+const revenueError = ref('');
+let revenueChart = null;
+let revenueAreaSeries = null;
+
+const revenueHasData = computed(() => revenueData.value.length > 0);
+
+const loadRevenueData = async () => {
+  revenueLoading.value = true;
+  revenueError.value = '';
+
+  try {
+    const end = new Date().toISOString().slice(0, 10);
+    const response = await api.get('/api/analytics/sales-chart', {
+      params: {startDate: '2024-01-01', endDate: end}
+    });
+    revenueData.value = Array.isArray(response.data) ? response.data : [];
+  } catch (error) {
+    console.error('Seasonality revenue error:', error);
+    revenueError.value = 'Не удалось загрузить выручку';
+  } finally {
+    revenueLoading.value = false;
+  }
+};
+
+const buildRevenueChart = () => {
+  if (!revenueChartContainer.value || !revenueHasData.value) return;
+
+  destroyRevenueChart();
+
+  const chartData = revenueData.value.map((item) => ({
+    time: item.FlowDate,
+    value: Number(item.RealSalesVolume) || 0
+  }));
+
+  revenueChart = createChart(revenueChartContainer.value, {
+    width: revenueChartContainer.value.clientWidth,
+    height: Math.max(320, Math.round(window.innerHeight * 0.36)),
+    layout: {
+      background: {type: ColorType.Solid, color: 'transparent'},
+      textColor: '#b3b9c5',
+      fontSize: 13,
+      fontFamily: 'Inter, -apple-system, BlinkMacSystemFont, sans-serif'
+    },
+    grid: {
+      vertLines: {color: 'rgba(56, 64, 78, 0.12)'},
+      horzLines: {color: 'rgba(56, 64, 78, 0.12)'}
+    },
+    crosshair: {
+      mode: CrosshairMode.Normal,
+      vertLine: {color: '#6c7383', style: 2, width: 1, labelBackgroundColor: '#6c7383'},
+      horzLine: {color: '#6c7383', style: 2, width: 1, labelBackgroundColor: '#6c7383'}
+    },
+    rightPriceScale: {
+      borderColor: 'rgba(56, 64, 78, 0.32)',
+      autoScale: true,
+      entireTextOnly: true
+    },
+    timeScale: {
+      borderColor: 'rgba(56, 64, 78, 0.32)',
+      timeVisible: true,
+      secondsVisible: false
+    },
+    localization: {
+      locale: 'ru-RU',
+      priceFormatter: (price) => Math.round(price).toLocaleString('ru-RU') + '\u00A0\u20BD'
+    }
+  });
+
+  revenueAreaSeries = revenueChart.addAreaSeries({
+    lineColor: '#0169cc',
+    lineWidth: 2,
+    topColor: 'rgba(1, 105, 204, 0.16)',
+    bottomColor: 'rgba(1, 105, 204, 0.02)',
+    priceFormat: {type: 'volume', precision: 0}
+  });
+
+  revenueAreaSeries.setData(chartData);
+  revenueChart.timeScale().fitContent();
+};
+
+const destroyRevenueChart = () => {
+  if (revenueChart) {
+    revenueChart.remove();
+    revenueChart = null;
+    revenueAreaSeries = null;
+  }
+};
 
 watch([activeMetric, activeLayer], () => {
   renderChart();
@@ -709,5 +806,27 @@ watch([activeMetric, activeLayer, visibleBySeriesId], saveReportSelection, {deep
         </button>
       </div>
     </div>
+
+    <div v-if="revenueHasData" class="seasonality-report-revenue">
+      <div class="seasonality-report-head">
+        <h2 class="title-charts-container">Фактическая выручка по дням</h2>
+      </div>
+      <div ref="revenueChartContainer" class="seasonality-report-revenue-chart"></div>
+    </div>
+    <div v-else-if="revenueLoading" class="seasonality-report-state">Загружаем выручку...</div>
+    <div v-else-if="revenueError" class="seasonality-report-state seasonality-report-state--error">{{ revenueError }}</div>
   </section>
 </template>
+
+<style scoped>
+.seasonality-report-revenue {
+  margin-top: 32px;
+}
+
+.seasonality-report-revenue-chart {
+  width: 100%;
+  min-height: 320px;
+  border-radius: 8px;
+  overflow: hidden;
+}
+</style>
