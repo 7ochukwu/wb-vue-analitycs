@@ -3,6 +3,10 @@ import {onMounted, onBeforeUnmount, defineProps, ref, computed, watch, nextTick}
 import {createChart, ColorType, CrosshairMode, LineType, LineStyle, PriceScaleMode} from 'lightweight-charts';
 import api from '../api';
 import {cachedGet} from '../composables/useApiCache';
+import {
+  createChartInteractionOptions,
+  createLinkedChartInteractionController
+} from '../utils/lightweightChartInteractions';
 
 const {
   productId,
@@ -39,9 +43,7 @@ let mainAnchorValues = null;
 let ordersAnchorSeries = null;
 let ordersAnchorValues = null;
 let syncingCrosshair = false;
-let syncingTimeScale = false;
-let mainTimeRangeHandler = null;
-let ordersTimeRangeHandler = null;
+let chartInteractionController = null;
 const legendItems = ref([]);
 const sharedTooltipState = ref({
   visible: false,
@@ -694,7 +696,10 @@ const resolveOrdersByDate = (ordersSumByDate, ordersCountByDate, ordersUniqueByD
 };
 
 const destroyCharts = () => {
-  cleanupTimeScaleSync();
+  if (chartInteractionController) {
+    chartInteractionController.detach();
+    chartInteractionController = null;
+  }
   if (mainResizeObserver) {
     mainResizeObserver.disconnect();
     mainResizeObserver = null;
@@ -758,7 +763,9 @@ const createBaseChart = (container, {showGrid, showTimeScale, hideTimeLabels = f
     overlayPriceScales: {
       scaleMargins: {top: 0.02, bottom: 0.02}
     },
-    timeScale,
+    ...createChartInteractionOptions({
+      timeScale
+    }),
     crosshair: {
       mode: CrosshairMode.Normal,
       vertLine: {
@@ -769,18 +776,6 @@ const createBaseChart = (container, {showGrid, showTimeScale, hideTimeLabels = f
         style: LineStyle.Dashed
       },
       horzLine: {visible: false, labelVisible: false}
-    },
-    handleScroll: {
-      mouseWheel: true,
-      pressedMouseMove: true,
-      horzTouchDrag: true,
-      vertTouchDrag: true
-    },
-    handleScale: {
-      mouseWheel: false,
-      pinch: false,
-      axisPressedMouseMove: {time: true, price: true},
-      axisDoubleClickReset: {time: true, price: true}
     }
   });
 };
@@ -858,42 +853,6 @@ const clearSyncedCrosshair = (source) => {
   } finally {
     syncingCrosshair = false;
   }
-};
-
-const cleanupTimeScaleSync = () => {
-  if (mainChartInstance && mainTimeRangeHandler) {
-    mainChartInstance.timeScale().unsubscribeVisibleTimeRangeChange(mainTimeRangeHandler);
-  }
-  if (ordersChartInstance && ordersTimeRangeHandler) {
-    ordersChartInstance.timeScale().unsubscribeVisibleTimeRangeChange(ordersTimeRangeHandler);
-  }
-  mainTimeRangeHandler = null;
-  ordersTimeRangeHandler = null;
-};
-
-const setupTimeScaleSync = () => {
-  cleanupTimeScaleSync();
-  if (!mainChartInstance || !ordersChartInstance) return;
-  mainTimeRangeHandler = (range) => {
-    if (!range || syncingTimeScale) return;
-    syncingTimeScale = true;
-    try {
-      ordersChartInstance.timeScale().setVisibleRange(range);
-    } finally {
-      syncingTimeScale = false;
-    }
-  };
-  ordersTimeRangeHandler = (range) => {
-    if (!range || syncingTimeScale) return;
-    syncingTimeScale = true;
-    try {
-      mainChartInstance.timeScale().setVisibleRange(range);
-    } finally {
-      syncingTimeScale = false;
-    }
-  };
-  mainChartInstance.timeScale().subscribeVisibleTimeRangeChange(mainTimeRangeHandler);
-  ordersChartInstance.timeScale().subscribeVisibleTimeRangeChange(ordersTimeRangeHandler);
 };
 
 const syncCrosshair = (source, timeKey, index) => {
@@ -1003,7 +962,12 @@ const updateStackedSeriesData = (fitContent = false) => {
     warehouse.series.setData(seriesData);
   });
   if (fitContent) {
-    mainChartInstance.timeScale().fitContent();
+    const initialRange = chartInteractionController?.getInitialRange();
+    if (initialRange) {
+      chartInteractionController.setRange(initialRange);
+    } else {
+      mainChartInstance.timeScale().fitContent();
+    }
   }
 };
 
@@ -1674,7 +1638,16 @@ const renderBarChart = async (inventoryData, buyoutHistoryData = inventoryData, 
     ? extendedLabelData.map(date => (isFutureDate(date) ? null : (openCardCountByDate[date] || 0)))
     : null;
   await renderOrdersChart(extendedLabelData, ordersByDate, trafficSeries);
-  setupTimeScaleSync();
+  chartInteractionController = createLinkedChartInteractionController({
+    groupKey: `inventory:${startDate}:${endDate}:${aggregationMode}`
+  });
+  chartInteractionController.setPointCount(extendedLabelData.length);
+  chartInteractionController.attach({chart: mainChartInstance, container: barChartContainer.value});
+  chartInteractionController.attach({chart: ordersChartInstance, container: ordersChartContainer.value});
+  const initialRange = chartInteractionController.getInitialRange();
+  if (initialRange) {
+    chartInteractionController.setRange(initialRange, {broadcast: false});
+  }
   requestAnimationFrame(syncPriceScaleWidths);
 };
 </script>

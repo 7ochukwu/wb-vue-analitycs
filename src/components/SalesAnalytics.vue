@@ -585,6 +585,10 @@ import {ColorType, createChart, CrosshairMode} from 'lightweight-charts';
 import api from '../api';
 import AnalyticsDrawer from './AnalyticsDrawer.vue';
 import {getCachedOrders, setCachedOrders} from '../composables/useOrdersCache';
+import {
+  createChartInteractionOptions,
+  createLinkedChartInteractionController
+} from '../utils/lightweightChartInteractions';
 
 const props = defineProps({
   startDate: {type: String, default: ''},
@@ -628,6 +632,7 @@ const LOGISTICS_RANGE_PRESETS = [
 let logisticsChartInstance = null;
 let logisticsChartSeries = null;
 let logisticsChartResizeObserver = null;
+let logisticsChartInteractionController = null;
 let logisticsFetchSeq = 0;
 let ordersFetchSeq = 0;
 let ordersDebounceTimer = null;
@@ -2754,6 +2759,10 @@ const toDateKeyFromChartTime = (timeValue) => {
 };
 
 const destroyLogisticsChart = () => {
+  if (logisticsChartInteractionController) {
+    logisticsChartInteractionController.detach();
+    logisticsChartInteractionController = null;
+  }
   if (logisticsChartResizeObserver) {
     logisticsChartResizeObserver.disconnect();
     logisticsChartResizeObserver = null;
@@ -2793,13 +2802,13 @@ const ensureLogisticsChart = () => {
     rightPriceScale: {
       borderColor: 'rgba(68, 80, 107, 0.25)'
     },
-    timeScale: {
-      borderColor: 'rgba(68, 80, 107, 0.25)',
-      timeVisible: true,
-      secondsVisible: false
-    },
-    handleScroll: true,
-    handleScale: true
+    ...createChartInteractionOptions({
+      timeScale: {
+        borderColor: 'rgba(68, 80, 107, 0.25)',
+        timeVisible: true,
+        secondsVisible: false
+      }
+    })
   });
   logisticsChartSeries = chart.addLineSeries({
     color: '#0169cc',
@@ -2845,6 +2854,8 @@ const ensureLogisticsChart = () => {
   logisticsChartResizeObserver.observe(container);
 
   logisticsChartInstance = chart;
+  logisticsChartInteractionController = createLinkedChartInteractionController();
+  logisticsChartInteractionController.attach({chart, container});
 };
 
 const updateLogisticsChartData = () => {
@@ -2853,7 +2864,11 @@ const updateLogisticsChartData = () => {
   logisticsChartSeries.setData(data);
   logisticsHoverPoint.value = null;
   if (!data.length) return;
-  logisticsChartInstance.timeScale().fitContent();
+  logisticsChartInteractionController?.setPointCount(data.length);
+  const initialRange = logisticsChartInteractionController?.getInitialRange();
+  if (initialRange) {
+    logisticsChartInteractionController.setRange(initialRange);
+  }
 };
 
 watch(logisticsModalRow, async (nextValue) => {

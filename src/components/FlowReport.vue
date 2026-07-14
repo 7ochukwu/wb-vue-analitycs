@@ -2,6 +2,10 @@
 import {computed, nextTick, onBeforeUnmount, onMounted, ref, watch} from 'vue';
 import {ColorType, createChart, CrosshairMode} from 'lightweight-charts';
 import api from '../api';
+import {
+  createChartInteractionOptions,
+  createLinkedChartInteractionController
+} from '../utils/lightweightChartInteractions';
 
 const chartContainer = ref(null);
 const loading = ref(false);
@@ -11,6 +15,7 @@ const aggregationMode = ref('1d');
 const activeMetric = ref('revenue');
 let chart = null;
 let areaSeries = null;
+let chartInteractionController = null;
 
 const isRevenue = computed(() => activeMetric.value === 'revenue');
 
@@ -165,11 +170,13 @@ const buildChart = () => {
       autoScale: true,
       entireTextOnly: true
     },
-    timeScale: {
-      borderColor: 'rgba(56, 64, 78, 0.32)',
-      timeVisible: true,
-      secondsVisible: false
-    },
+    ...createChartInteractionOptions({
+      timeScale: {
+        borderColor: 'rgba(56, 64, 78, 0.32)',
+        timeVisible: true,
+        secondsVisible: false
+      }
+    }),
     localization: {
       locale: 'ru-RU',
       priceFormatter
@@ -188,10 +195,20 @@ const buildChart = () => {
   });
 
   areaSeries.setData(aggregatedData.value);
-  chart.timeScale().fitContent();
+  chartInteractionController = createLinkedChartInteractionController();
+  chartInteractionController.setPointCount(aggregatedData.value.length);
+  chartInteractionController.attach({chart, container: chartContainer.value});
+  const initialRange = chartInteractionController.getInitialRange();
+  if (initialRange) {
+    chartInteractionController.setRange(initialRange);
+  }
 };
 
 const destroyChart = () => {
+  if (chartInteractionController) {
+    chartInteractionController.detach();
+    chartInteractionController = null;
+  }
   if (chart) {
     chart.remove();
     chart = null;
@@ -243,7 +260,11 @@ watch(hasData, async (val) => {
 watch(aggregationMode, async () => {
   if (!chart || !areaSeries || !hasData.value) return;
   areaSeries.setData(aggregatedData.value);
-  chart.timeScale().fitContent();
+  chartInteractionController?.setPointCount(aggregatedData.value.length);
+  const initialRange = chartInteractionController?.getInitialRange();
+  if (initialRange) {
+    chartInteractionController.setRange(initialRange);
+  }
 });
 
 watch(activeMetric, async () => {

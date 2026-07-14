@@ -2,15 +2,13 @@
 import {computed, nextTick, onBeforeUnmount, onMounted, ref, watch} from 'vue';
 import {ColorType, createChart, CrosshairMode, LineStyle, LineType} from 'lightweight-charts';
 import api from '../api';
+import {
+  createChartInteractionOptions,
+  createLinkedChartInteractionController
+} from '../utils/lightweightChartInteractions';
 
 const CHART_YEAR = 2024;
 const CHART_YEARS = [2024, 2025, 2026];
-const TARGET_BAR_SPACING = 8;
-const MIN_TIME_BAR_SPACING = 2;
-const MIN_ZOOM_VISIBLE_POINTS = 4;
-const MAX_ZOOM_VISIBLE_POINTS = 420;
-const HORIZONTAL_WHEEL_SCROLL_SPEED = 3.5;
-const VERTICAL_WHEEL_ZOOM_SPEED = 0.002;
 const INITIAL_FORECAST_VISIBLE_RATIO = 0.28;
 const CATEGORY_COLORS = [
   '#0169cc',
@@ -128,12 +126,7 @@ let chartInstance = null;
 let stocksChartInstance = null;
 let resizeObserver = null;
 let stocksResizeObserver = null;
-let chartTimeRangeHandler = null;
-let stocksTimeRangeHandler = null;
-let chartWheelHandler = null;
-let stocksWheelHandler = null;
-let chartLogicalPointCount = 0;
-let syncingTimeRange = false;
+let chartInteractionController = null;
 let syncingCrosshair = false;
 let chartCrosshairAnchorSeries = null;
 let chartCrosshairAnchorValues = new Map();
@@ -295,34 +288,15 @@ const createChartOptions = (container, {hideTimeLabels = false} = {}) => ({
     minimumWidth: 52,
     scaleMargins: {top: 0.08, bottom: 0.08}
   },
-  timeScale: {
-    visible: !hideTimeLabels,
-    borderVisible: false,
-    timeVisible: false,
-    secondsVisible: false,
-    barSpacing: TARGET_BAR_SPACING,
-    minBarSpacing: MIN_TIME_BAR_SPACING,
-    lockVisibleTimeRangeOnResize: true,
-    fixLeftEdge: true,
-    fixRightEdge: true,
-    rightBarStaysOnScroll: true,
-    tickMarkFormatter: hideTimeLabels ? () => '' : formatDateLabel
-  },
-  handleScroll: {
-    mouseWheel: false,
-    pressedMouseMove: true,
-    horzTouchDrag: true,
-    vertTouchDrag: false
-  },
-  handleScale: {
-    mouseWheel: false,
-    pinch: false,
-    axisPressedMouseMove: {
-      time: true,
-      price: false
-    },
-    axisDoubleClickReset: false
-  },
+  ...createChartInteractionOptions({
+    timeScale: {
+      visible: !hideTimeLabels,
+      borderVisible: false,
+      timeVisible: false,
+      secondsVisible: false,
+      tickMarkFormatter: hideTimeLabels ? () => '' : formatDateLabel
+    }
+  }),
   crosshair: {
     mode: CrosshairMode.Normal,
     vertLine: {
@@ -339,21 +313,9 @@ const createChartOptions = (container, {hideTimeLabels = false} = {}) => ({
 });
 
 const destroyChart = () => {
-  if (chartInstance && chartTimeRangeHandler) {
-    chartInstance.timeScale().unsubscribeVisibleLogicalRangeChange(chartTimeRangeHandler);
-    chartTimeRangeHandler = null;
-  }
-  if (stocksChartInstance && stocksTimeRangeHandler) {
-    stocksChartInstance.timeScale().unsubscribeVisibleLogicalRangeChange(stocksTimeRangeHandler);
-    stocksTimeRangeHandler = null;
-  }
-  if (chartContainer.value && chartWheelHandler) {
-    chartContainer.value.removeEventListener('wheel', chartWheelHandler, true);
-    chartWheelHandler = null;
-  }
-  if (stocksChartContainer.value && stocksWheelHandler) {
-    stocksChartContainer.value.removeEventListener('wheel', stocksWheelHandler, true);
-    stocksWheelHandler = null;
+  if (chartInteractionController) {
+    chartInteractionController.detach();
+    chartInteractionController = null;
   }
   if (resizeObserver) {
     resizeObserver.disconnect();
@@ -371,192 +333,14 @@ const destroyChart = () => {
     stocksChartInstance.remove();
     stocksChartInstance = null;
   }
-  syncingTimeRange = false;
   syncingCrosshair = false;
   chartCrosshairAnchorSeries = null;
   chartCrosshairAnchorValues = new Map();
   stocksCrosshairAnchorSeries = null;
   stocksCrosshairAnchorValues = new Map();
-  chartLogicalPointCount = 0;
   seriesDefinitions.value = [];
   crosshairAxisState.value.visible = false;
   tooltipState.value.visible = false;
-};
-
-const setupTimeScaleSync = () => {
-  if (!chartInstance || !stocksChartInstance) return;
-
-  const applySyncedRange = (sourceChart, targetChart, range) => {
-    const nextRange = clampLogicalRange(range);
-    if (!nextRange) return;
-
-    syncingTimeRange = true;
-    sourceChart.timeScale().setVisibleLogicalRange(nextRange);
-    targetChart.timeScale().setVisibleLogicalRange(nextRange);
-    syncingTimeRange = false;
-  };
-
-  chartTimeRangeHandler = (range) => {
-    if (syncingTimeRange || !range) return;
-    applySyncedRange(chartInstance, stocksChartInstance, range);
-  };
-  stocksTimeRangeHandler = (range) => {
-    if (syncingTimeRange || !range) return;
-    applySyncedRange(stocksChartInstance, chartInstance, range);
-  };
-
-  chartInstance.timeScale().subscribeVisibleLogicalRangeChange(chartTimeRangeHandler);
-  stocksChartInstance.timeScale().subscribeVisibleLogicalRangeChange(stocksTimeRangeHandler);
-};
-
-const normalizeWheelDelta = (event, axis = 'x') => {
-  const unit = event.deltaMode === 1
-    ? 16
-    : event.deltaMode === 2
-      ? Math.max(chartContainer.value?.clientWidth ?? 0, 1)
-      : 1;
-  return (axis === 'y' ? event.deltaY : event.deltaX) * unit;
-};
-
-const getMaxZoomVisiblePoints = () => {
-  const containerWidth = Math.min(
-    chartContainer.value?.clientWidth || Number.POSITIVE_INFINITY,
-    stocksChartContainer.value?.clientWidth || Number.POSITIVE_INFINITY
-  );
-  if (!Number.isFinite(containerWidth) || containerWidth <= 0) {
-    return MAX_ZOOM_VISIBLE_POINTS;
-  }
-
-  const priceScaleReserve = 120;
-  const plotWidth = Math.max(containerWidth - priceScaleReserve, MIN_TIME_BAR_SPACING);
-  const widthLimitedPoints = Math.floor(plotWidth / MIN_TIME_BAR_SPACING);
-  return Math.max(
-    MIN_ZOOM_VISIBLE_POINTS,
-    Math.min(MAX_ZOOM_VISIBLE_POINTS, widthLimitedPoints)
-  );
-};
-
-const clampLogicalRange = (range) => {
-  if (!range || chartLogicalPointCount <= 0) return null;
-
-  const maxTo = chartLogicalPointCount - 1;
-  if (maxTo <= 0) {
-    return {from: 0, to: 0};
-  }
-
-  let from = range.from;
-  let to = range.to;
-  let span = to - from;
-  if (!Number.isFinite(from) || !Number.isFinite(to) || span <= 0) {
-    return {from: 0, to: Math.min(maxTo, MIN_ZOOM_VISIBLE_POINTS - 1)};
-  }
-
-  const minSpan = Math.min(maxTo, MIN_ZOOM_VISIBLE_POINTS - 1);
-  if (span < minSpan) {
-    const center = (from + to) / 2;
-    from = center - minSpan / 2;
-    to = center + minSpan / 2;
-    span = minSpan;
-  }
-
-  const maxSpan = Math.min(maxTo, getMaxZoomVisiblePoints() - 1);
-  if (span > maxSpan) {
-    const center = (from + to) / 2;
-    from = center - maxSpan / 2;
-    to = center + maxSpan / 2;
-    span = maxSpan;
-  }
-
-  if (from < 0) {
-    to -= from;
-    from = 0;
-  }
-  if (to > maxTo) {
-    from -= to - maxTo;
-    to = maxTo;
-  }
-
-  return {
-    from: Math.max(0, from),
-    to: Math.min(maxTo, to)
-  };
-};
-
-const setSyncedLogicalRange = (range) => {
-  const nextRange = clampLogicalRange(range);
-  if (!nextRange || !chartInstance) return;
-
-  syncingTimeRange = true;
-  chartInstance.timeScale().setVisibleLogicalRange(nextRange);
-  stocksChartInstance?.timeScale().setVisibleLogicalRange(nextRange);
-  syncingTimeRange = false;
-};
-
-const panChartHorizontally = (sourceChart, deltaX) => {
-  if (!sourceChart || !Number.isFinite(deltaX)) return;
-
-  const range = sourceChart.timeScale().getVisibleLogicalRange();
-  if (!range) return;
-
-  const shift = (deltaX / TARGET_BAR_SPACING) * HORIZONTAL_WHEEL_SCROLL_SPEED;
-  if (!Number.isFinite(shift) || Math.abs(shift) < 0.01) return;
-
-  setSyncedLogicalRange({
-    from: range.from + shift,
-    to: range.to + shift
-  });
-};
-
-const zoomChartHorizontally = (sourceChart, event, deltaY) => {
-  if (!sourceChart || !Number.isFinite(deltaY)) return;
-
-  const range = sourceChart.timeScale().getVisibleLogicalRange();
-  if (!range) return;
-
-  const span = range.to - range.from;
-  if (!Number.isFinite(span) || span <= 0) return;
-
-  const rect = event.currentTarget?.getBoundingClientRect?.();
-  const cursorX = rect ? event.clientX - rect.left : null;
-  const cursorLogical = Number.isFinite(cursorX)
-    ? sourceChart.timeScale().coordinateToLogical(cursorX)
-    : null;
-  const anchor = Number.isFinite(cursorLogical)
-    ? cursorLogical
-    : (range.from + range.to) / 2;
-  const anchorRatio = Math.min(Math.max((anchor - range.from) / span, 0), 1);
-  const zoomFactor = Math.min(Math.max(Math.exp(deltaY * VERTICAL_WHEEL_ZOOM_SPEED), 0.75), 1.35);
-  const nextSpan = span * zoomFactor;
-  setSyncedLogicalRange({
-    from: anchor - nextSpan * anchorRatio,
-    to: anchor + nextSpan * (1 - anchorRatio)
-  });
-};
-
-const createWheelHandler = (sourceChartGetter) => (event) => {
-  const isHorizontal = Math.abs(event.deltaX) > Math.abs(event.deltaY);
-
-  event.preventDefault();
-  event.stopPropagation();
-  event.stopImmediatePropagation?.();
-
-  const sourceChart = sourceChartGetter();
-  if (isHorizontal) {
-    panChartHorizontally(sourceChart, normalizeWheelDelta(event, 'x'));
-  } else {
-    zoomChartHorizontally(sourceChart, event, normalizeWheelDelta(event, 'y'));
-  }
-};
-
-const setupHorizontalWheelScroll = () => {
-  if (chartContainer.value && !chartWheelHandler) {
-    chartWheelHandler = createWheelHandler(() => chartInstance);
-    chartContainer.value.addEventListener('wheel', chartWheelHandler, {passive: false, capture: true});
-  }
-  if (stocksChartContainer.value && !stocksWheelHandler) {
-    stocksWheelHandler = createWheelHandler(() => stocksChartInstance ?? chartInstance);
-    stocksChartContainer.value.addEventListener('wheel', stocksWheelHandler, {passive: false, capture: true});
-  }
 };
 
 const syncPriceScaleWidths = () => {
@@ -669,20 +453,6 @@ const getLatestDataTime = (dataSets) => (
     .filter(time => /^\d{4}-\d{2}-\d{2}$/.test(time))
     .sort((a, b) => b.localeCompare(a))[0] ?? ''
 );
-
-const getInitialLogicalRange = (totalPoints, anchorIndex = totalPoints - 1) => {
-  if (!Number.isFinite(totalPoints) || totalPoints <= 0) return null;
-
-  const visiblePoints = Math.min(totalPoints, getMaxZoomVisiblePoints());
-  const normalizedAnchorIndex = Math.min(Math.max(anchorIndex, 0), totalPoints - 1);
-  const forecastPadding = normalizedAnchorIndex < totalPoints - 1
-    ? Math.ceil(visiblePoints * INITIAL_FORECAST_VISIBLE_RATIO)
-    : 0;
-  const to = Math.min(normalizedAnchorIndex + forecastPadding, totalPoints - 1);
-  const from = Math.max(0, to - visiblePoints + 1);
-
-  return {from, to};
-};
 
 const buildValueMap = (data) => new Map(
   (Array.isArray(data) ? data : [])
@@ -1034,12 +804,10 @@ const renderChart = async () => {
         borderVisible: false,
         timeVisible: false,
         secondsVisible: false,
-        barSpacing: TARGET_BAR_SPACING,
-        minBarSpacing: MIN_TIME_BAR_SPACING,
-        lockVisibleTimeRangeOnResize: true,
-        fixLeftEdge: true,
+        ...createChartInteractionOptions().timeScale,
+        visible: true,
         fixRightEdge: false,
-        rightBarStaysOnScroll: true,
+        lockVisibleTimeRangeOnResize: true,
         tickMarkFormatter: formatDateLabel
       },
       grid: {
@@ -1094,21 +862,19 @@ const renderChart = async () => {
     totalStocksDef?.actualData
   ]);
   const factAnchorIndex = findTimelineIndexAtOrBefore(chartTimeline, latestFactTime);
-  const initialRange = getInitialLogicalRange(
-    chartTimeline.length,
-    factAnchorIndex >= 0 ? factAnchorIndex : undefined
-  );
-  chartLogicalPointCount = chartTimeline.length;
-  if (initialRange) {
-    chartInstance.timeScale().setVisibleLogicalRange(initialRange);
-  }
+  chartInteractionController = createLinkedChartInteractionController();
+  chartInteractionController.setPointCount(chartTimeline.length);
+  chartInteractionController.attach({chart: chartInstance, container});
   if (stocksChartInstance) {
-    if (initialRange) {
-      stocksChartInstance.timeScale().setVisibleLogicalRange(initialRange);
-    }
-    setupTimeScaleSync();
+    chartInteractionController.attach({chart: stocksChartInstance, container: stocksContainer});
   }
-  setupHorizontalWheelScroll();
+  const initialRange = chartInteractionController.getInitialRange(
+    factAnchorIndex >= 0 ? factAnchorIndex : undefined,
+    INITIAL_FORECAST_VISIBLE_RATIO
+  );
+  if (initialRange) {
+    chartInteractionController.setRange(initialRange);
+  }
   requestAnimationFrame(syncPriceScaleWidths);
 };
 
