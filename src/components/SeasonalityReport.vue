@@ -637,7 +637,7 @@ onBeforeUnmount(() => {
 // ------ Фактическая выручка (Flow) ------
 
 const revenueData = ref([]);
-const REVENUE_LINE_COLOR = '#f0f2f5';
+const REVENUE_LINE_COLOR = '#8a63be';
 
 const loadRevenueData = async () => {
   try {
@@ -666,9 +666,9 @@ const buildRevenueSeriesDef = () => {
     id: 'actual-revenue',
     label: 'Факт. выручка',
     color: REVENUE_LINE_COLOR,
-    topFillColor1: 'rgba(240, 242, 245, 0.08)',
-    topFillColor2: 'rgba(240, 242, 245, 0.01)',
-    bottomColor: 'rgba(240, 242, 245, 0.42)',
+    topFillColor1: 'rgba(138, 99, 190, 0.14)',
+    topFillColor2: 'rgba(138, 99, 190, 0.02)',
+    bottomColor: 'rgba(138, 99, 190, 0.48)',
     lineWidth: 2,
     lineStyle: LineStyle.Solid,
     lineType: LineType.Simple,
