@@ -342,20 +342,12 @@ const updateTodayAxisPosition = () => {
 
   const chartRect = container.getBoundingClientRect();
   const shellRect = shell.getBoundingClientRect();
-  const left = coordinate + getLeftPriceScaleWidth() + chartRect.left - shellRect.left;
+  const left = coordinate + chartRect.left - shellRect.left;
 
   todayAxisState.value = {
     visible: coordinate >= 0 && coordinate <= container.clientWidth,
     left
   };
-};
-
-const getLeftPriceScaleWidth = () => {
-  try {
-    return chartInstance?.priceScale?.('left')?.width?.() ?? 0;
-  } catch (error) {
-    return 0;
-  }
 };
 
 const resolveAxisLabelLeft = (timeValue) => {
@@ -368,7 +360,7 @@ const resolveAxisLabelLeft = (timeValue) => {
 
   const chartRect = container.getBoundingClientRect();
   const shellRect = shell.getBoundingClientRect();
-  return coordinate + getLeftPriceScaleWidth() + chartRect.left - shellRect.left;
+  return coordinate + chartRect.left - shellRect.left;
 };
 
 const buildSeriesDefinitions = () => {
@@ -404,6 +396,7 @@ const buildSeriesDefinitions = () => {
           lineWidth: layer.lineWidth,
           lineStyle: layer.lineStyle,
           lineType: layer.id === 'season' ? LineType.Curved : LineType.Simple,
+          rawData: data,
           data: aggregated,
           visible: Object.prototype.hasOwnProperty.call(visibleBySeriesId.value, id)
             ? visibleBySeriesId.value[id]
@@ -628,7 +621,10 @@ const setLayer = (layerId) => {
 };
 
 const setAggregation = (mode) => {
-  aggregationMode.value = mode;
+  const nextMode = ['1d', '3d', '7d'].includes(mode) ? mode : '1d';
+  if (aggregationMode.value === nextMode) return;
+  aggregationMode.value = nextMode;
+  renderChart();
 };
 
 const getAggregationDays = () => {
@@ -643,39 +639,93 @@ const aggregatePoints = (points) => {
 
   if (points.length === 0) return [];
 
-  const sorted = [...points].sort((a, b) => a.time.localeCompare(b.time));
-  const groups = [];
-  let currentStart = sorted[0].time;
-  let currentSum = 0;
-  let currentCount = 0;
+  const sortedPoints = [...points].sort((a, b) => a.time.localeCompare(b.time));
+  const groupedMap = new Map();
 
-  const addDays = (dateStr, days) => {
-    const d = new Date(dateStr + 'T00:00:00');
-    d.setDate(d.getDate() + days);
-    return d.toISOString().slice(0, 10);
-  };
+  sortedPoints.forEach(point => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(point.time) || !Number.isFinite(point.value)) return;
 
-  for (let i = 0; i < sorted.length; i++) {
-    const groupEnd = addDays(currentStart, groupDays);
-
-    if (sorted[i].time < groupEnd) {
-      currentSum += sorted[i].value;
-      currentCount++;
-    } else {
-      if (currentCount > 0) {
-        groups.push({time: currentStart, value: Math.round(currentSum)});
-      }
-      currentStart = sorted[i].time;
-      currentSum = sorted[i].value;
-      currentCount = 1;
+    const year = Number(point.time.slice(0, 4));
+    const month = Number(point.time.slice(5, 7));
+    const day = Number(point.time.slice(8, 10));
+    const date = new Date(year, month - 1, day);
+    if (
+      date.getFullYear() !== year ||
+      date.getMonth() !== month - 1 ||
+      date.getDate() !== day
+    ) {
+      return;
     }
-  }
 
-  if (currentCount > 0) {
-    groups.push({time: currentStart, value: Math.round(currentSum)});
-  }
+    const yearStart = new Date(year, 0, 1);
+    const dayOfYear = Math.floor((date - yearStart) / (24 * 60 * 60 * 1000));
+    const groupIndex = Math.floor(dayOfYear / groupDays);
+    const groupStart = new Date(year, 0, 1 + groupIndex * groupDays);
+    const groupTime = [
+      groupStart.getFullYear(),
+      String(groupStart.getMonth() + 1).padStart(2, '0'),
+      String(groupStart.getDate()).padStart(2, '0')
+    ].join('-');
 
-  return groups;
+    const current = groupedMap.get(groupTime) ?? {time: groupTime, sum: 0, count: 0};
+    current.sum += point.value;
+    current.count += 1;
+    groupedMap.set(groupTime, current);
+  });
+
+  return Array.from(groupedMap.values())
+    .map(group => ({
+      time: group.time,
+      value: Math.round((group.sum / group.count) * 100) / 100
+    }))
+    .sort((a, b) => a.time.localeCompare(b.time));
+};
+
+const aggregateRevenuePoints = (points) => {
+  const groupDays = getAggregationDays();
+  if (groupDays === 1) return points;
+
+  if (points.length === 0) return [];
+
+  const sortedPoints = [...points].sort((a, b) => a.time.localeCompare(b.time));
+  const groupedMap = new Map();
+
+  sortedPoints.forEach(point => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(point.time) || !Number.isFinite(point.value)) return;
+
+    const year = Number(point.time.slice(0, 4));
+    const month = Number(point.time.slice(5, 7));
+    const day = Number(point.time.slice(8, 10));
+    const date = new Date(year, month - 1, day);
+    if (
+      date.getFullYear() !== year ||
+      date.getMonth() !== month - 1 ||
+      date.getDate() !== day
+    ) {
+      return;
+    }
+
+    const yearStart = new Date(year, 0, 1);
+    const dayOfYear = Math.floor((date - yearStart) / (24 * 60 * 60 * 1000));
+    const groupIndex = Math.floor(dayOfYear / groupDays);
+    const groupStart = new Date(year, 0, 1 + groupIndex * groupDays);
+    const groupTime = [
+      groupStart.getFullYear(),
+      String(groupStart.getMonth() + 1).padStart(2, '0'),
+      String(groupStart.getDate()).padStart(2, '0')
+    ].join('-');
+
+    const current = groupedMap.get(groupTime) ?? {time: groupTime, value: 0};
+    current.value += point.value;
+    groupedMap.set(groupTime, current);
+  });
+
+  return Array.from(groupedMap.values())
+    .map(group => ({
+      time: group.time,
+      value: Math.round(group.value * 100) / 100
+    }))
+    .sort((a, b) => a.time.localeCompare(b.time));
 };
 
 const toggleSeries = (item) => {
@@ -691,8 +741,9 @@ const toggleSeries = (item) => {
 };
 
 onMounted(async () => {
-  loadReport();
+  await loadReport();
   await loadRevenueData();
+  await renderChart();
   await nextTick();
 });
 
@@ -719,23 +770,25 @@ const loadRevenueData = async () => {
 const buildRevenueSeriesDef = () => {
   if (revenueData.value.length === 0) return null;
 
-  const data = revenueData.value
+  const rawData = revenueData.value
     .map(item => ({
       time: item.FlowDate,
       value: Number(item.RealSalesVolume) || 0
     }))
-    .filter(point => Number.isFinite(point.value) && point.value > 0);
+    .filter(point => Number.isFinite(point.value) && point.value > 0)
+    .sort((a, b) => a.time.localeCompare(b.time));
 
-  if (data.length === 0) return null;
+  if (rawData.length === 0) return null;
 
   return {
     id: 'actual-revenue',
     label: 'Факт. выручка',
-    data
+    rawData,
+    data: aggregateRevenuePoints(rawData)
   };
 };
 
-watch([activeMetric, activeLayer, aggregationMode], () => {
+watch([activeMetric, activeLayer], () => {
   renderChart();
 });
 
