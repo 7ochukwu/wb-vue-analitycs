@@ -181,7 +181,7 @@ const toTimeKey = (timeValue) => {
 const formatDateLabel = (timeValue) => {
   const timeKey = toTimeKey(timeValue);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(timeKey)) return timeKey;
-  return `${timeKey.slice(8, 10)}.${timeKey.slice(5, 7)}`;
+  return `${timeKey.slice(8, 10)}.${timeKey.slice(5, 7)}.${timeKey.slice(0, 4)}`;
 };
 
 const formatNumber = (value) => {
