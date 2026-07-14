@@ -4,6 +4,7 @@ import {ColorType, createChart, CrosshairMode, LineStyle, LineType} from 'lightw
 import api from '../api';
 
 const CHART_YEAR = 2024;
+const CHART_YEARS = [2024, 2025, 2026];
 const CATEGORY_COLORS = [
   '#0169cc',
   '#d67528',
@@ -143,6 +144,11 @@ const normalizeMonthDayKey = (value) => {
 const toChartDate = (monthDay) => {
   const normalized = normalizeMonthDayKey(monthDay);
   return normalized ? `${CHART_YEAR}-${normalized}` : '';
+};
+
+const toChartDateForYear = (monthDay, year) => {
+  const normalized = normalizeMonthDayKey(monthDay);
+  return normalized ? `${year}-${normalized}` : '';
 };
 
 const getCurrentChartDate = () => {
@@ -371,33 +377,36 @@ const buildSeriesDefinitions = () => {
   return seasonGroups.value.flatMap((group, categoryIndex) => {
     const baseColor = CATEGORY_COLORS[categoryIndex % CATEGORY_COLORS.length];
     return [selectedLayer]
-      .map(layer => {
-        const data = group.points
-          .map(point => ({
-            time: toChartDate(point.SeasonDate),
-            value: getPointValue(point, layer, metric)
-          }))
-          .filter(point => point.time && Number.isFinite(point.value));
+      .flatMap(layer => {
+        return CHART_YEARS.map(year => {
+          const data = group.points
+            .map(point => {
+              const time = toChartDateForYear(point.SeasonDate, year);
+              return time ? {time, value: getPointValue(point, layer, metric)} : null;
+            })
+            .filter(point => point && Number.isFinite(point.value));
 
-        if (data.length === 0) return null;
+          if (data.length === 0) return null;
 
-        const id = `${group.category}:${layer.id}:${metric.id}`;
-        return {
-          id,
-          label: `${group.label} | ${layer.label}`,
-          color: hexToRgba(baseColor, layer.colorAlpha),
-          topFillColor1: hexToRgba(baseColor, 0.2),
-          topFillColor2: hexToRgba(baseColor, 0.03),
-          bottomColor: hexToRgba(baseColor, 0.62),
-          lineWidth: layer.lineWidth,
-          lineStyle: layer.lineStyle,
-          lineType: layer.id === 'season' ? LineType.Curved : LineType.Simple,
-          data,
-          visible: Object.prototype.hasOwnProperty.call(visibleBySeriesId.value, id)
-            ? visibleBySeriesId.value[id]
-            : true,
-          series: null
-        };
+          const id = `${group.category}:${layer.id}:${metric.id}:${year}`;
+          const yearLabel = CHART_YEARS.length > 1 ? ` ${year}` : '';
+          return {
+            id,
+            label: `${group.label} | ${layer.label}${yearLabel}`,
+            color: hexToRgba(baseColor, layer.colorAlpha),
+            topFillColor1: hexToRgba(baseColor, 0.2),
+            topFillColor2: hexToRgba(baseColor, 0.03),
+            bottomColor: hexToRgba(baseColor, 0.62),
+            lineWidth: layer.lineWidth,
+            lineStyle: layer.lineStyle,
+            lineType: layer.id === 'season' ? LineType.Curved : LineType.Simple,
+            data,
+            visible: Object.prototype.hasOwnProperty.call(visibleBySeriesId.value, id)
+              ? visibleBySeriesId.value[id]
+              : true,
+            series: null
+          };
+        });
       })
       .filter(Boolean);
   });
