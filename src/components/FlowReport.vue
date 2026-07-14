@@ -3,17 +3,25 @@ import {computed, nextTick, onBeforeUnmount, onMounted, ref, watch} from 'vue';
 import {ColorType, createChart, CrosshairMode} from 'lightweight-charts';
 import api from '../api';
 
-const REVENUE_COLOR = '#0169cc';
-const AREA_TOP_COLOR = 'rgba(1, 105, 204, 0.18)';
-const AREA_BOTTOM_COLOR = 'rgba(1, 105, 204, 0.02)';
-
 const chartContainer = ref(null);
 const loading = ref(false);
 const errorMessage = ref('');
 const rawData = ref([]);
 const aggregationMode = ref('1d');
+const activeMetric = ref('revenue');
 let chart = null;
 let areaSeries = null;
+
+const isRevenue = computed(() => activeMetric.value === 'revenue');
+
+const lineColor = computed(() => isRevenue.value ? '#0169cc' : '#d67528');
+const areaTop = computed(() => isRevenue.value ? 'rgba(1, 105, 204, 0.18)' : 'rgba(214, 117, 40, 0.18)');
+const areaBottom = computed(() => isRevenue.value ? 'rgba(1, 105, 204, 0.02)' : 'rgba(214, 117, 40, 0.02)');
+
+const metricOptions = [
+  {id: 'revenue', label: 'Выручка'},
+  {id: 'orders', label: 'Продажи'}
+];
 
 const getGroupDays = (mode) => {
   if (mode === '3d') return 3;
@@ -72,21 +80,31 @@ const aggregatedData = computed(() => {
 
 const hasData = computed(() => rawData.value.length > 0);
 
-const formatRevenue = (value) => {
+const formatValue = (value) => {
   if (value == null || !isFinite(value)) return '\u2014';
-  return Math.round(value).toLocaleString('ru-RU') + '\u00A0\u20BD';
+  if (isRevenue.value) {
+    return Math.round(value).toLocaleString('ru-RU') + '\u00A0\u20BD';
+  }
+  return Math.round(value).toLocaleString('ru-RU') + '\u00A0\u0448\u0442.';
 };
 
-const totalRevenue = computed(() => {
+const priceFormatter = (price) => {
+  if (isRevenue.value) {
+    return Math.round(price).toLocaleString('ru-RU') + '\u00A0\u20BD';
+  }
+  return Math.round(price).toLocaleString('ru-RU');
+};
+
+const totalValue = computed(() => {
   const sum = rawData.value.reduce((acc, r) => acc + (Number(r.RealSalesVolume) || 0), 0);
-  return formatRevenue(sum);
+  return formatValue(sum);
 });
 
-const averageRevenue = computed(() => {
+const averageValue = computed(() => {
   const agg = aggregatedData.value;
   if (agg.length === 0) return '\u2014';
   const sum = agg.reduce((acc, r) => acc + r.value, 0);
-  return formatRevenue(sum / agg.length);
+  return formatValue(sum / agg.length);
 });
 
 const periodLabel = computed(() => {
@@ -106,13 +124,14 @@ const loadData = async () => {
     const startStr = '2024-01-01';
 
     const response = await api.get('/api/analytics/sales-chart', {
-      params: {startDate: startStr, endDate: end}
+      params: {startDate: startStr, endDate: end, metric: activeMetric.value}
     });
 
     rawData.value = Array.isArray(response.data) ? response.data : [];
   } catch (error) {
     console.error('FlowReport error:', error);
-    errorMessage.value = '\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0437\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u044C \u0434\u0430\u043D\u043D\u044B\u0435 \u043E \u043F\u0440\u043E\u0434\u0430\u0436\u0430\u0445';
+    rawData.value = [];
+    errorMessage.value = '\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0437\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u044C \u0434\u0430\u043D\u043D\u044B\u0435';
   } finally {
     loading.value = false;
   }
@@ -153,15 +172,15 @@ const buildChart = () => {
     },
     localization: {
       locale: 'ru-RU',
-      priceFormatter: (price) => Math.round(price).toLocaleString('ru-RU') + '\u00A0\u20BD'
+      priceFormatter
     }
   });
 
   areaSeries = chart.addAreaSeries({
-    lineColor: REVENUE_COLOR,
+    lineColor: lineColor.value,
     lineWidth: 2,
-    topColor: AREA_TOP_COLOR,
-    bottomColor: AREA_BOTTOM_COLOR,
+    topColor: areaTop.value,
+    bottomColor: areaBottom.value,
     priceFormat: {
       type: 'volume',
       precision: 0
@@ -197,6 +216,10 @@ const setAggregation = (mode) => {
   aggregationMode.value = mode;
 };
 
+const setMetric = (id) => {
+  activeMetric.value = id;
+};
+
 onMounted(async () => {
   await loadData();
   await nextTick();
@@ -222,6 +245,13 @@ watch(aggregationMode, async () => {
   areaSeries.setData(aggregatedData.value);
   chart.timeScale().fitContent();
 });
+
+watch(activeMetric, async () => {
+  destroyChart();
+  await loadData();
+  await nextTick();
+  buildChart();
+});
 </script>
 
 <template>
@@ -229,16 +259,26 @@ watch(aggregationMode, async () => {
     <div class="flow-report-head">
       <h2 class="title-charts-container">
         Флоу
-        <span>Выручка по дням</span>
+        <span>{{ isRevenue ? 'Выручка по дням' : 'Продажи по дням' }}</span>
       </h2>
       <div v-if="hasData" class="flow-report-stats">
-        <span class="flow-report-stat">Всего: <strong>{{ totalRevenue }}</strong></span>
-        <span class="flow-report-stat">Средняя: <strong>{{ averageRevenue }}</strong></span>
+        <span class="flow-report-stat">Всего: <strong>{{ totalValue }}</strong></span>
+        <span class="flow-report-stat">Средняя: <strong>{{ averageValue }}</strong></span>
         <span class="flow-report-stat">{{ periodLabel }}</span>
       </div>
     </div>
 
     <div v-if="hasData" class="controls-row">
+      <div class="metric-controls">
+        <button
+          v-for="m in metricOptions"
+          :key="m.id"
+          :class="{ active: activeMetric === m.id }"
+          @click="setMetric(m.id)"
+        >
+          {{ m.label }}
+        </button>
+      </div>
       <div class="aggregation-controls">
         <button :class="{ active: aggregationMode === '1d' }" @click="setAggregation('1d')">1 день</button>
         <button :class="{ active: aggregationMode === '3d' }" @click="setAggregation('3d')">3 дня</button>
@@ -250,7 +290,7 @@ watch(aggregationMode, async () => {
     <div v-else-if="errorMessage" class="flow-report-state flow-report-state--error">
       {{ errorMessage }}
     </div>
-    <div v-else-if="!hasData" class="flow-report-state">Данные о продажах не найдены</div>
+    <div v-else-if="!hasData" class="flow-report-state">Данные не найдены</div>
     <div v-else ref="chartContainer" class="flow-report-chart"></div>
   </section>
 </template>
@@ -292,11 +332,12 @@ watch(aggregationMode, async () => {
   flex-wrap: wrap;
 }
 
-.aggregation-controls {
+.metric-controls {
   display: flex;
   gap: 4px;
 }
 
+.metric-controls button,
 .aggregation-controls button {
   padding: 4px 12px;
   border: 1px solid rgba(56, 64, 78, 0.32);
@@ -309,15 +350,27 @@ watch(aggregationMode, async () => {
   transition: background 0.15s, color 0.15s, border-color 0.15s;
 }
 
+.metric-controls button:hover,
 .aggregation-controls button:hover {
   border-color: rgba(107, 115, 131, 0.48);
   color: #b3b9c5;
+}
+
+.metric-controls button.active {
+  background: rgba(214, 117, 40, 0.14);
+  border-color: #d67528;
+  color: #e89650;
 }
 
 .aggregation-controls button.active {
   background: rgba(1, 105, 204, 0.14);
   border-color: #0169cc;
   color: #4da3ff;
+}
+
+.aggregation-controls {
+  display: flex;
+  gap: 4px;
 }
 
 .flow-report-chart {
