@@ -272,7 +272,7 @@ const createChartOptions = (container) => ({
     vertLines: {visible: false},
     horzLines: {visible: false}
   },
-  rightPriceScale: {visible: false},
+  rightPriceScale: {visible: true},
   leftPriceScale: {
     visible: true,
     borderVisible: false,
@@ -547,18 +547,12 @@ const renderChart = async () => {
 
   const revenueDef = buildRevenueSeriesDef();
   if (revenueDef) {
-    chartInstance.priceScale('revenue').applyOptions({
-      visible: true,
-      borderColor: 'rgba(56, 64, 78, 0.42)',
-      scaleMargins: {top: 0.02, bottom: 0.02}
-    });
-
     const revenueSeries = chartInstance.addLineSeries({
       color: revenueDef.color,
       lineWidth: revenueDef.lineWidth,
       lineStyle: revenueDef.lineStyle,
       lineType: revenueDef.lineType,
-      priceScaleId: 'revenue',
+      priceScaleId: 'right',
       priceFormat: {type: 'price', precision: 2, minMove: 0.01},
       lastValueVisible: true,
       priceLineVisible: false
