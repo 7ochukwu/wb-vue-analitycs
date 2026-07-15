@@ -769,7 +769,13 @@ const renderChart = async () => {
   });
 
   const revenueDef = buildRevenueSeriesDef();
-  const chartTimeline = getChartTimeline(revenueDef ? [...definitions, revenueDef] : definitions);
+  const ordersDef = buildOrdersSeriesDef();
+  const buyoutsDef = buildBuyoutsSeriesDef();
+  const timelineDefs = [...definitions];
+  if (revenueDef) timelineDefs.push(revenueDef);
+  if (ordersDef) timelineDefs.push(ordersDef);
+  if (buyoutsDef) timelineDefs.push(buyoutsDef);
+  const chartTimeline = getChartTimeline(timelineDefs);
   if (revenueDef) {
     const revenueAutoscaleInfoProvider = createVisibleWindowAutoscaleInfoProvider(
       revenueDef.data,
@@ -792,6 +798,66 @@ const renderChart = async () => {
       data: revenueDef.data,
       visible: true,
       series: rs
+    });
+  }
+
+  if (ordersDef) {
+    const ordersAutoscaleInfoProvider = createVisibleWindowAutoscaleInfoProvider(
+      ordersDef.data,
+      chartTimeline,
+      {includeZero: true, precision: 1}
+    );
+    const ordersVisible = Object.prototype.hasOwnProperty.call(visibleBySeriesId.value, 'actual-orders')
+      ? visibleBySeriesId.value['actual-orders']
+      : true;
+    const os = chartInstance.addLineSeries({
+      color: '#d67528',
+      lineWidth: 2,
+      priceScaleId: 'orders',
+      priceFormat: {type: 'price', precision: 0, minMove: 1},
+      lastValueVisible: true,
+      priceLineVisible: false,
+      visible: ordersVisible,
+      autoscaleInfoProvider: ordersAutoscaleInfoProvider
+    });
+    os.setData(ordersDef.data);
+    definitions.push({
+      id: 'actual-orders',
+      label: 'Заказы',
+      color: '#d67528',
+      data: ordersDef.data,
+      visible: ordersVisible,
+      series: os
+    });
+  }
+
+  if (buyoutsDef) {
+    const buyoutsAutoscaleInfoProvider = createVisibleWindowAutoscaleInfoProvider(
+      buyoutsDef.data,
+      chartTimeline,
+      {includeZero: true, precision: 1}
+    );
+    const buyoutsVisible = Object.prototype.hasOwnProperty.call(visibleBySeriesId.value, 'actual-buyouts')
+      ? visibleBySeriesId.value['actual-buyouts']
+      : true;
+    const bs = chartInstance.addLineSeries({
+      color: '#34895d',
+      lineWidth: 2,
+      priceScaleId: 'buyouts',
+      priceFormat: {type: 'price', precision: 0, minMove: 1},
+      lastValueVisible: true,
+      priceLineVisible: false,
+      visible: buyoutsVisible,
+      autoscaleInfoProvider: buyoutsAutoscaleInfoProvider
+    });
+    bs.setData(buyoutsDef.data);
+    definitions.push({
+      id: 'actual-buyouts',
+      label: 'Продажи, шт',
+      color: '#34895d',
+      data: buyoutsDef.data,
+      visible: buyoutsVisible,
+      series: bs
     });
   }
 
@@ -865,6 +931,8 @@ const renderChart = async () => {
 
   const latestFactTime = getLatestDataTime([
     revenueDef?.data,
+    ordersDef?.data,
+    buyoutsDef?.data,
     totalStocksDef?.actualData
   ]);
   const factAnchorIndex = findTimelineIndexAtOrBefore(chartTimeline, latestFactTime);
@@ -1050,6 +1118,8 @@ const toggleSeries = (item) => {
 onMounted(async () => {
   await loadReport();
   await loadRevenueData();
+  await loadOrdersData();
+  await loadBuyoutsData();
   await loadTotalStocksData();
   await renderChart();
   await nextTick();
@@ -1062,6 +1132,8 @@ onBeforeUnmount(() => {
 // ------ Фактическая выручка (Flow) ------
 
 const revenueData = ref([]);
+const ordersData = ref([]);
+const buyoutsData = ref([]);
 const totalStocksData = ref([]);
 
 const loadRevenueData = async () => {
@@ -1073,6 +1145,32 @@ const loadRevenueData = async () => {
     revenueData.value = Array.isArray(response.data) ? response.data : [];
   } catch (error) {
     console.error('Seasonality revenue error:', error);
+  }
+};
+
+const loadOrdersData = async () => {
+  try {
+    const end = new Date().toISOString().slice(0, 10);
+    const response = await api.get('/api/analytics/sales-chart', {
+      params: {startDate: '2024-01-01', endDate: end, metric: 'orders'}
+    });
+    ordersData.value = Array.isArray(response.data) ? response.data : [];
+  } catch (error) {
+    console.error('Seasonality orders error:', error);
+    ordersData.value = [];
+  }
+};
+
+const loadBuyoutsData = async () => {
+  try {
+    const end = new Date().toISOString().slice(0, 10);
+    const response = await api.get('/api/analytics/sales-chart', {
+      params: {startDate: '2024-01-01', endDate: end, metric: 'buyouts'}
+    });
+    buyoutsData.value = Array.isArray(response.data) ? response.data : [];
+  } catch (error) {
+    console.error('Seasonality buyouts error:', error);
+    buyoutsData.value = [];
   }
 };
 
@@ -1110,6 +1208,48 @@ const buildRevenueSeriesDef = () => {
   return {
     id: 'actual-revenue',
     label: 'Факт. выручка',
+    rawData,
+    data: aggregateRevenuePoints(rawData)
+  };
+};
+
+const buildOrdersSeriesDef = () => {
+  if (ordersData.value.length === 0) return null;
+
+  const rawData = ordersData.value
+    .map(item => ({
+      time: item.FlowDate,
+      value: Number(item.RealSalesVolume) || 0
+    }))
+    .filter(point => Number.isFinite(point.value) && point.value > 0)
+    .sort((a, b) => a.time.localeCompare(b.time));
+
+  if (rawData.length === 0) return null;
+
+  return {
+    id: 'actual-orders',
+    label: 'Заказы',
+    rawData,
+    data: aggregateRevenuePoints(rawData)
+  };
+};
+
+const buildBuyoutsSeriesDef = () => {
+  if (buyoutsData.value.length === 0) return null;
+
+  const rawData = buyoutsData.value
+    .map(item => ({
+      time: item.FlowDate,
+      value: Number(item.RealSalesVolume) || 0
+    }))
+    .filter(point => Number.isFinite(point.value) && point.value > 0)
+    .sort((a, b) => a.time.localeCompare(b.time));
+
+  if (rawData.length === 0) return null;
+
+  return {
+    id: 'actual-buyouts',
+    label: 'Продажи, шт',
     rawData,
     data: aggregateRevenuePoints(rawData)
   };
