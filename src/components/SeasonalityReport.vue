@@ -96,6 +96,9 @@ const resolveSavedMetric = (metricId) => (
 const resolveSavedLayer = (layerId) => (
   layerOptions.some(layer => layer.id === layerId) ? layerId : layerOptions[0].id
 );
+const resolveSavedAggregation = (mode) => (
+  ['1d', '3d', '7d'].includes(mode) ? mode : '1d'
+);
 
 const loading = ref(false);
 const errorMessage = ref('');
@@ -103,7 +106,7 @@ const seasonGroups = ref([]);
 const activeMetric = ref(resolveSavedMetric(savedReportSelection?.activeMetric));
 const activeLayer = ref(resolveSavedLayer(savedReportSelection?.activeLayer));
 const visibleBySeriesId = ref(normalizeStoredVisibility(savedReportSelection?.visibleBySeriesId));
-const aggregationMode = ref('1d');
+const aggregationMode = ref(resolveSavedAggregation(savedReportSelection?.aggregationMode));
 const seriesDefinitions = ref([]);
 const chartContainer = ref(null);
 const stocksChartContainer = ref(null);
@@ -281,7 +284,10 @@ const createChartOptions = (container, {hideTimeLabels = false} = {}) => ({
     vertLines: {visible: false},
     horzLines: {visible: false}
   },
-  rightPriceScale: {visible: true},
+  rightPriceScale: {
+    visible: true,
+    borderVisible: false
+  },
   leftPriceScale: {
     visible: true,
     borderVisible: false,
@@ -903,6 +909,7 @@ const saveReportSelection = () => {
       version: 1,
       activeMetric: activeMetric.value,
       activeLayer: activeLayer.value,
+      aggregationMode: aggregationMode.value,
       visibleBySeriesId: visibleBySeriesId.value
     }));
   } catch (error) {
@@ -1143,7 +1150,7 @@ watch([activeMetric, activeLayer], () => {
   renderChart();
 });
 
-watch([activeMetric, activeLayer, visibleBySeriesId], saveReportSelection, {deep: true});
+watch([activeMetric, activeLayer, aggregationMode, visibleBySeriesId], saveReportSelection, {deep: true});
 </script>
 
 <template>
