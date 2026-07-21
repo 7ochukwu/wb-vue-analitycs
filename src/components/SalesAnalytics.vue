@@ -22,8 +22,8 @@
             {{ formatCurrency(summaryOrderSum) }}
             <span class="analytics-subsum">
               <span v-if="summaryBuyoutLoading">/ ...</span>
-              <span v-else-if="summaryOrderSumAfterCommission === null">/ —</span>
-              <span v-else>/ {{ formatCurrency(summaryOrderSumAfterCommission) }}</span>
+              <span v-else-if="summaryBuyoutOrderSum === null">/ —</span>
+              <span v-else>/ {{ formatCurrency(summaryBuyoutOrderSum) }}</span>
             </span>
           </div>
         </div>
@@ -200,7 +200,7 @@
                 <span class="analytics-value-extra">
                   <span class="analytics-subsum">
                     <span v-if="summaryBuyoutLoading">/ ...</span>
-                    <span v-else>/ {{ formatCurrency(summaryOrderSumAfterCommission) }}</span>
+                    <span v-else>/ {{ formatCurrency(summaryBuyoutOrderSum) }}</span>
                   </span>
                 </span>
               </div>
@@ -315,7 +315,7 @@
                 <span class="analytics-value-extra">
                   <span class="analytics-subsum">
                     <span v-if="isBuyoutLoading(row)">/ ...</span>
-                    <span v-else>/ {{ formatCurrency(getBuyoutOrderSumAfterCommission(row)) }}</span>
+                    <span v-else>/ {{ formatCurrency(getBuyoutOrderSum(row)) }}</span>
                   </span>
                 </span>
               </div>
@@ -2462,13 +2462,6 @@ const getBuyoutOrderSum = (row) => {
   return toMoneyInt(amount);
 };
 
-const getBuyoutOrderSumAfterCommission = (row) => {
-  const buyoutAmount = getIntermediateProfit(row);
-  const commissionAmount = getCommissionAmount(row);
-  if (buyoutAmount === null || commissionAmount === null) return null;
-  return toMoneyInt(buyoutAmount - commissionAmount);
-};
-
 const getBuyoutCount = (row) => {
   const orders = getOrderCountValue(row);
   if (orders === null) return null;
@@ -3149,9 +3142,9 @@ const summaryBuyoutBase = computed(() => {
   return sumFinite(rows.value, row => getIntermediateProfit(row));
 });
 
-const summaryOrderSumAfterCommission = computed(() => {
+const summaryBuyoutOrderSum = computed(() => {
   if (!rows.value.length || summaryBuyoutLoading.value) return null;
-  const sum = sumFinite(rows.value, row => getBuyoutOrderSumAfterCommission(row));
+  const sum = summaryBuyoutBase.value;
   return sum === null ? null : toMoneyInt(sum);
 });
 
