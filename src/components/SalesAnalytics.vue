@@ -238,9 +238,13 @@
               <span v-if="summaryBuyoutLoading">...</span>
               <span v-else>{{ formatPercent(summaryMargin, 1) }}</span>
             </td>
+            <td v-else-if="columnId === 'roi'" class="num">
+              <span v-if="summaryBuyoutLoading">...</span>
+              <span v-else>{{ formatPercent(summaryRoi, 1) }}</span>
+            </td>
           </template>
         </tr>
-        <tr v-for="row in sortedRows" :key="row.rowKey ?? row.vendorCode">
+        <tr v-for="row in sortedRows" :key="row.rowKey ?? row.vendorCode" :class="{ 'analytics-row--ignored': ignoredRowKeys.has(row.rowKey) }">
           <td class="analytics-product-cell">
             <div class="analytics-product-cell-content">
               <a
@@ -258,6 +262,16 @@
                   <path d="M5 5h6v2H7v10h10v-4h2v6H5V5z"></path>
                 </svg>
               </a>
+              <button
+                class="analytics-ignore-btn"
+                :class="{ 'analytics-ignore-btn--active': ignoredRowKeys.has(row.rowKey) }"
+                type="button"
+                :title="ignoredRowKeys.has(row.rowKey) ? 'Вернуть в расчёт' : 'Исключить из расчёта'"
+                :aria-label="ignoredRowKeys.has(row.rowKey) ? 'Вернуть товар в расчёт' : 'Исключить товар из расчёта'"
+                @click.stop="toggleIgnoreRow(row.rowKey)"
+              >
+                ×
+              </button>
               <button
                 class="analytics-tag analytics-tag-button"
                 type="button"
@@ -424,6 +438,10 @@
               <span v-if="isBuyoutLoading(row)">...</span>
               <span v-else :title="getBuyoutError(row)">{{ formatPercent(getMarginValue(row), 1) }}</span>
             </td>
+            <td v-else-if="columnId === 'roi'" class="num">
+              <span v-if="isBuyoutLoading(row)">...</span>
+              <span v-else>{{ formatPercent(getRoiValue(row), 1) }}</span>
+            </td>
           </template>
         </tr>
         </tbody>
@@ -436,6 +454,9 @@
       :start-date="startDate"
       :end-date="endDate"
       :products="products"
+      :orders="ordersSource"
+      :loading="loading"
+      :error="error"
       @close="closeAnalyticsDrawer"
     />
     <div v-if="logisticsModalRow" class="analytics-modal-backdrop" @click.self="closeLogisticsModal">
@@ -584,7 +605,8 @@ import {subDays, subMonths, startOfDay, endOfDay} from 'date-fns';
 import {ColorType, createChart, CrosshairMode} from 'lightweight-charts';
 import api from '../api';
 import AnalyticsDrawer from './AnalyticsDrawer.vue';
-import {getCachedOrders, setCachedOrders} from '../composables/useOrdersCache';
+import {getCachedOrders, setCachedOrders, clearOrdersCache} from '../composables/useOrdersCache';
+import {clearApiCache} from '../composables/useApiCache';
 import {
   createChartInteractionOptions,
   createLinkedChartInteractionController
@@ -653,7 +675,8 @@ const analyticsColumnsOptions = [
   {id: 'logisticsAvg', label: 'Логистика'},
   {id: 'commission', label: 'Комиссия'},
   {id: 'profit', label: 'Прибыль'},
-  {id: 'margin', label: 'Марж.'}
+  {id: 'margin', label: 'Марж.'},
+  {id: 'roi', label: 'ROI'}
 ];
 const analyticsDefaultColumnIds = analyticsColumnsOptions.map(column => column.id);
 const analyticsColumnsById = new Map(analyticsColumnsOptions.map(column => [column.id, column]));
@@ -671,7 +694,8 @@ const analyticsColumnDefaultWidths = {
   logisticsAvg: 140,
   commission: 126,
   profit: 126,
-  margin: 92
+  margin: 92,
+  roi: 72
 };
 const analyticsColumnOrderIds = ref([...analyticsDefaultColumnIds]);
 const visibleAnalyticsColumnIds = ref([...analyticsDefaultColumnIds]);
@@ -1567,6 +1591,28 @@ const previousOrdersForRange = computed(() => {
 
 const rows = computed(() => aggregateOrdersByProduct(ordersForRange.value));
 const previousRows = computed(() => aggregateOrdersByProduct(previousOrdersForRange.value));
+
+const ignoredRowKeys = ref(new Set());
+
+const activeRows = computed(() => {
+  if (!ignoredRowKeys.value.size) return rows.value;
+  return rows.value.filter(row => !ignoredRowKeys.value.has(row.rowKey));
+});
+
+const activePreviousRows = computed(() => {
+  if (!ignoredRowKeys.value.size) return previousRows.value;
+  return previousRows.value.filter(row => !ignoredRowKeys.value.has(row.rowKey));
+});
+
+function toggleIgnoreRow(rowKey) {
+  const next = new Set(ignoredRowKeys.value);
+  if (next.has(rowKey)) {
+    next.delete(rowKey);
+  } else {
+    next.add(rowKey);
+  }
+  ignoredRowKeys.value = next;
+}
 const isSingleDayTrafficDeviationMode = computed(() => {
   const {startKey, endKey} = currentPeriodRange.value;
   return Boolean(startKey && endKey && startKey === endKey);
@@ -1903,6 +1949,8 @@ const applyAnalyticsPriceChange = async (row) => {
     if (syncResult.ok) {
       setAnalyticsPriceUpdateState(row, 'success', syncResult.message ? `Цена обновлена. ${syncResult.message}` : 'Цена обновлена');
       setTimeout(() => {
+        clearOrdersCache();
+        clearApiCache();
         fetchOrdersByProduct();
       }, 1000);
       return;
@@ -1941,6 +1989,10 @@ const getSortValue = (row) => {
   }
   if (sortKey.value === 'margin') {
     const value = getMarginValue(row);
+    return {type: 'number', value};
+  }
+  if (sortKey.value === 'roi') {
+    const value = getRoiValue(row);
     return {type: 'number', value};
   }
   const value = row?.[sortKey.value];
@@ -2657,6 +2709,13 @@ const getMarginValue = (row) => {
   return (profit / buyoutAmount) * 100;
 };
 
+const getRoiValue = (row) => {
+  const profit = getProfitValue(row);
+  const adSpend = toOptionalNumber(getAdSpendValue(row));
+  if (profit === null || adSpend === null || adSpend <= 0) return null;
+  return (profit / adSpend) * 100;
+};
+
 const getBuyoutError = (row) => getBuyoutEntry(row)?.error ?? '';
 
 const isBuyoutLoading = (row) => getBuyoutEntry(row)?.status === 'loading';
@@ -3040,8 +3099,8 @@ const selectedFormulaText = computed(() => {
 });
 
 const summaryBuyoutLoading = computed(() => {
-  if (!rows.value.length) return false;
-  return rows.value.some(row => isBuyoutLoading(row));
+  if (!activeRows.value.length) return false;
+  return activeRows.value.some(row => isBuyoutLoading(row));
 });
 
 const sumFinite = (items, getter) => {
@@ -3057,15 +3116,15 @@ const sumFinite = (items, getter) => {
   return hasValue ? sum : null;
 };
 
-const summaryOrderSum = computed(() => rows.value.reduce((sum, row) => sum + toNumber(getOrderSumValue(row)), 0));
-const summaryAdSpend = computed(() => rows.value.reduce((sum, row) => sum + toNumber(getAdSpendValue(row)), 0));
+const summaryOrderSum = computed(() => activeRows.value.reduce((sum, row) => sum + toNumber(getOrderSumValue(row)), 0));
+const summaryAdSpend = computed(() => activeRows.value.reduce((sum, row) => sum + toNumber(getAdSpendValue(row)), 0));
 
-const summaryOrders = computed(() => rows.value.reduce((sum, row) => sum + toNumber(getOrderCountValue(row)), 0));
-const summaryOpenCount = computed(() => rows.value.reduce((sum, row) => sum + toNumber(getOpenCountValue(row)), 0));
-const summaryCartCount = computed(() => rows.value.reduce((sum, row) => sum + toNumber(getCartCountValue(row)), 0));
+const summaryOrders = computed(() => activeRows.value.reduce((sum, row) => sum + toNumber(getOrderCountValue(row)), 0));
+const summaryOpenCount = computed(() => activeRows.value.reduce((sum, row) => sum + toNumber(getOpenCountValue(row)), 0));
+const summaryCartCount = computed(() => activeRows.value.reduce((sum, row) => sum + toNumber(getCartCountValue(row)), 0));
 const summaryTrafficBaseline = computed(() => {
   if (!isSingleDayTrafficDeviationMode.value) return null;
-  return rows.value.reduce((sum, row) => sum + toNumber(getTrafficBaselineForRow(row)), 0);
+  return activeRows.value.reduce((sum, row) => sum + toNumber(getTrafficBaselineForRow(row)), 0);
 });
 const summaryTrafficDeviation = computed(() => {
   if (!isSingleDayTrafficDeviationMode.value) {
@@ -3081,7 +3140,7 @@ const summaryAddToCartPercent = computed(() => {
 });
 
 const summaryOrdersPrevious = computed(() => {
-  return previousOrdersForRange.value.reduce((sum, item) => sum + toNumber(getTotalOrdersCountFromItem(item)), 0);
+  return activePreviousRows.value.reduce((sum, row) => sum + toNumber(getOrderCountValue(row)), 0);
 });
 
 const summaryOrdersDelta = computed(() => getDeltaDisplay(summaryOrders.value, summaryOrdersPrevious.value));
@@ -3091,7 +3150,7 @@ const summaryOrdersDeltaClass = computed(() => summaryOrdersDelta.value.classNam
 const summaryAvgPrice = computed(() => {
   let weightedSum = 0;
   let weight = 0;
-  rows.value.forEach((row) => {
+  activeRows.value.forEach((row) => {
     const avgPrice = toOptionalNumber(row?.avgPrice);
     const orders = toOptionalNumber(getOrderCountValue(row));
     if (avgPrice === null || orders === null || orders <= 0) return;
@@ -3103,7 +3162,7 @@ const summaryAvgPrice = computed(() => {
 });
 
 const summaryStock = computed(() => {
-  return sumFinite(rows.value, row => toOptionalNumber(row?.stock));
+  return sumFinite(activeRows.value, row => toOptionalNumber(row?.stock));
 });
 
 const summaryBuyoutPercent = computed(() => {
@@ -3115,12 +3174,12 @@ const summaryBuyoutPercent = computed(() => {
 });
 
 const summaryLogisticsTotal = computed(() => {
-  return sumFinite(rows.value, row => toOptionalNumber(getDisplayLogisticsTotal(row)));
+  return sumFinite(activeRows.value, row => toOptionalNumber(getDisplayLogisticsTotal(row)));
 });
 
 const summaryLogisticsTotalWithReturns = computed(() => {
   if (summaryBuyoutLoading.value) return null;
-  const total = sumFinite(rows.value, row => getLogisticsTotalWithReturns(row));
+  const total = sumFinite(activeRows.value, row => getLogisticsTotalWithReturns(row));
   if (total === null) return null;
   return toMoneyInt(total);
 });
@@ -3133,24 +3192,24 @@ const summaryLogisticsAvg = computed(() => {
 });
 
 const summaryProfitRaw = computed(() => {
-  if (!rows.value.length || summaryBuyoutLoading.value) return null;
-  return sumFinite(rows.value, row => getProfitValue(row));
+  if (!activeRows.value.length || summaryBuyoutLoading.value) return null;
+  return sumFinite(activeRows.value, row => getProfitValue(row));
 });
 
 const summaryBuyoutBase = computed(() => {
-  if (!rows.value.length || summaryBuyoutLoading.value) return null;
-  return sumFinite(rows.value, row => getIntermediateProfit(row));
+  if (!activeRows.value.length || summaryBuyoutLoading.value) return null;
+  return sumFinite(activeRows.value, row => getIntermediateProfit(row));
 });
 
 const summaryBuyoutOrderSum = computed(() => {
-  if (!rows.value.length || summaryBuyoutLoading.value) return null;
+  if (!activeRows.value.length || summaryBuyoutLoading.value) return null;
   const sum = summaryBuyoutBase.value;
   return sum === null ? null : toMoneyInt(sum);
 });
 
 const summaryOrdersBuyout = computed(() => {
-  if (!rows.value.length || summaryBuyoutLoading.value) return null;
-  return sumFinite(rows.value, row => getBuyoutCount(row));
+  if (!activeRows.value.length || summaryBuyoutLoading.value) return null;
+  return sumFinite(activeRows.value, row => getBuyoutCount(row));
 });
 
 const summaryProfit = computed(() => {
@@ -3159,8 +3218,8 @@ const summaryProfit = computed(() => {
 });
 
 const summaryCommission = computed(() => {
-  if (!rows.value.length || summaryBuyoutLoading.value) return null;
-  const sum = sumFinite(rows.value, row => getDisplayCommissionTotal(row));
+  if (!activeRows.value.length || summaryBuyoutLoading.value) return null;
+  const sum = sumFinite(activeRows.value, row => getDisplayCommissionTotal(row));
   return sum === null ? null : toMoneyInt(sum);
 });
 
@@ -3169,6 +3228,13 @@ const summaryMargin = computed(() => {
   const base = summaryBuyoutBase.value;
   if (profit === null || base === null || base === 0) return null;
   return (profit / base) * 100;
+});
+
+const summaryRoi = computed(() => {
+  const profit = toOptionalNumber(summaryProfitRaw.value);
+  const adSpend = toOptionalNumber(summaryAdSpend.value);
+  if (profit === null || adSpend === null || adSpend <= 0) return null;
+  return (profit / adSpend) * 100;
 });
 
 const rangePresets = [

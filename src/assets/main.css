@@ -739,9 +739,9 @@ h2.title-charts-container span {
 .seasonality-report-chart-shell {
   position: relative;
   width: 100%;
-  height: 513px;
-  min-height: 396px;
-  max-height: 648px;
+  height: 462px;
+  min-height: 356px;
+  max-height: 583px;
   border: none;
   background: transparent;
 }
@@ -1128,7 +1128,7 @@ body.analytics-column-resize-active {
 }
 .analytics-table--custom-widths .analytics-cell-action,
 .analytics-table--custom-widths .analytics-cell-action > span,
-.analytics-table--custom-widths .analytics-tag {
+.analytics-table--custom-widths .analytics-tag:not(.analytics-tag-button) {
   min-width: 0;
   max-width: 100%;
   overflow: hidden;
@@ -1191,6 +1191,9 @@ body.analytics-column-resize-active {
 }
 .analytics-table td.analytics-product-cell {
   min-width: 0;
+}
+.analytics-table--custom-widths td.analytics-product-cell {
+  overflow: visible;
 }
 .analytics-product-cell-content {
   display: flex;
@@ -1358,6 +1361,40 @@ body.analytics-column-resize-active {
 .analytics-info-btn:disabled {
   opacity: 0.55;
   cursor: default;
+}
+.analytics-ignore-btn {
+  width: 20px;
+  height: 20px;
+  min-width: 20px;
+  border: 1px solid #d1d5db;
+  border-radius: 4px;
+  background: transparent;
+  color: #9ca3af;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  transition: color 0.15s ease, background-color 0.15s ease, border-color 0.15s ease;
+}
+.analytics-ignore-btn:hover {
+  color: #ef4444;
+  border-color: #ef4444;
+  background: #fef2f2;
+}
+.analytics-ignore-btn--active {
+  color: #ef4444;
+  border-color: #ef4444;
+  background: #fef2f2;
+}
+.analytics-row--ignored td {
+  opacity: 0.38;
+}
+.analytics-row--ignored:hover td {
+  opacity: 0.65;
 }
 .analytics-logistics-link {
   border: none;
@@ -1577,6 +1614,7 @@ body.analytics-column-resize-active {
 .analytics-tag-button {
   border: 1px solid #d8dee8;
   cursor: pointer;
+  flex-shrink: 0;
   transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
 }
 .analytics-tag-button:hover {
@@ -1819,8 +1857,8 @@ body.analytics-column-resize-active {
     grid-template-columns: 1fr;
   }
   .seasonality-report-chart-shell {
-    height: 324px;
-    min-height: 288px;
+    height: 292px;
+    min-height: 259px;
   }
   .seasonality-report-stocks-chart {
     height: 150px;

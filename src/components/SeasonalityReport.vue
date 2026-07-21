@@ -6,6 +6,10 @@ import {
   createChartInteractionOptions,
   createLinkedChartInteractionController
 } from '../utils/lightweightChartInteractions';
+import {BandSeries} from '../utils/bandSeries';
+
+const ORDERS_COLOR = '#6b7280';
+const BUYOUTS_COLOR = 'rgba(107, 114, 128, 0.5)';
 
 const CHART_YEAR = 2024;
 const CHART_YEARS = [2024, 2025, 2026];
@@ -650,18 +654,37 @@ const handleCrosshairMove = (param) => {
 
   const rows = seriesDefinitions.value
     .filter(item => item.visible && item.series)
-    .map(item => {
+    .flatMap(item => {
       const seriesData = param.seriesData?.get(item.series);
+      if (item.isBand) {
+        const bandRows = [];
+        const upper = toNumberOrNull(seriesData?.upper);
+        const lower = toNumberOrNull(seriesData?.lower);
+        if (upper !== null) {
+          bandRows.push({id: `${item.id}:upper`, label: 'Заказы', color: ORDERS_COLOR, value: formatNumber(upper)});
+        }
+        if (lower !== null) {
+          bandRows.push({id: `${item.id}:lower`, label: 'Продажи, шт', color: BUYOUTS_COLOR, value: formatNumber(lower)});
+        }
+        if (upper !== null && lower !== null) {
+          bandRows.push({
+            id: `${item.id}:diff`,
+            label: 'Разница',
+            color: 'rgba(107, 114, 128, 0.45)',
+            value: formatNumber(upper - lower)
+          });
+        }
+        return bandRows;
+      }
       const value = toNumberOrNull(seriesData?.value ?? seriesData?.close);
-      if (value === null) return null;
-      return {
+      if (value === null) return [];
+      return [{
         id: item.id,
         label: item.label,
         color: item.color,
         value: formatNumber(value)
-      };
-    })
-    .filter(Boolean);
+      }];
+    });
 
   if (rows.length === 0) {
     tooltipState.value.visible = false;
@@ -801,63 +824,33 @@ const renderChart = async () => {
     });
   }
 
-  if (ordersDef) {
-    const ordersAutoscaleInfoProvider = createVisibleWindowAutoscaleInfoProvider(
-      ordersDef.data,
-      chartTimeline,
-      {includeZero: true, precision: 1}
-    );
-    const ordersVisible = Object.prototype.hasOwnProperty.call(visibleBySeriesId.value, 'actual-orders')
-      ? visibleBySeriesId.value['actual-orders']
+  if (ordersDef || buyoutsDef) {
+    const bandData = buildOrdersSalesBandData(ordersDef, buyoutsDef);
+    const bandVisible = Object.prototype.hasOwnProperty.call(visibleBySeriesId.value, 'orders-sales-band')
+      ? visibleBySeriesId.value['orders-sales-band']
       : true;
-    const os = chartInstance.addLineSeries({
-      color: '#d67528',
+    const bandSeries = chartInstance.addCustomSeries(new BandSeries(), {
+      upperLineColor: ORDERS_COLOR,
+      lowerLineColor: BUYOUTS_COLOR,
+      fillTopColor: 'rgba(107, 114, 128, 0.32)',
+      fillBottomColor: 'rgba(107, 114, 128, 0.04)',
       lineWidth: 2,
-      priceScaleId: 'orders',
+      lowerLineVisible: false,
+      priceScaleId: 'orders-sales',
       priceFormat: {type: 'price', precision: 0, minMove: 1},
-      lastValueVisible: true,
+      lastValueVisible: false,
       priceLineVisible: false,
-      visible: ordersVisible,
-      autoscaleInfoProvider: ordersAutoscaleInfoProvider
+      visible: bandVisible
     });
-    os.setData(ordersDef.data);
+    bandSeries.setData(bandData);
     definitions.push({
-      id: 'actual-orders',
-      label: 'Заказы',
-      color: '#d67528',
-      data: ordersDef.data,
-      visible: ordersVisible,
-      series: os
-    });
-  }
-
-  if (buyoutsDef) {
-    const buyoutsAutoscaleInfoProvider = createVisibleWindowAutoscaleInfoProvider(
-      buyoutsDef.data,
-      chartTimeline,
-      {includeZero: true, precision: 1}
-    );
-    const buyoutsVisible = Object.prototype.hasOwnProperty.call(visibleBySeriesId.value, 'actual-buyouts')
-      ? visibleBySeriesId.value['actual-buyouts']
-      : true;
-    const bs = chartInstance.addLineSeries({
-      color: '#34895d',
-      lineWidth: 2,
-      priceScaleId: 'buyouts',
-      priceFormat: {type: 'price', precision: 0, minMove: 1},
-      lastValueVisible: true,
-      priceLineVisible: false,
-      visible: buyoutsVisible,
-      autoscaleInfoProvider: buyoutsAutoscaleInfoProvider
-    });
-    bs.setData(buyoutsDef.data);
-    definitions.push({
-      id: 'actual-buyouts',
-      label: 'Продажи, шт',
-      color: '#34895d',
-      data: buyoutsDef.data,
-      visible: buyoutsVisible,
-      series: bs
+      id: 'orders-sales-band',
+      label: 'Заказы / Продажи, шт',
+      color: ORDERS_COLOR,
+      data: bandData,
+      isBand: true,
+      visible: bandVisible,
+      series: bandSeries
     });
   }
 
@@ -1253,6 +1246,19 @@ const buildBuyoutsSeriesDef = () => {
     rawData,
     data: aggregateRevenuePoints(rawData)
   };
+};
+
+const buildOrdersSalesBandData = (ordersDef, buyoutsDef) => {
+  const upperByTime = new Map((ordersDef?.data ?? []).map(point => [point.time, point.value]));
+  const lowerByTime = new Map((buyoutsDef?.data ?? []).map(point => [point.time, point.value]));
+  const times = Array.from(new Set([...upperByTime.keys(), ...lowerByTime.keys()]))
+    .sort((a, b) => a.localeCompare(b));
+
+  return times.map(time => ({
+    time,
+    upper: upperByTime.get(time),
+    lower: lowerByTime.get(time)
+  }));
 };
 
 const buildTotalStocksSeriesDef = (anchorTimeline = []) => {
