@@ -11,6 +11,8 @@ const boxCount = ref(1);
 const sendToDelivery = ref(false);
 const directPrintLoading = ref(false);
 const trbxDirectPrintLoading = ref(false);
+const supplyStatus = ref(null);
+const statusLoading = ref(false);
 
 const latestSupplies = computed(() => dashboard.value?.latest_supplies ?? []);
 const counters = computed(() => dashboard.value?.orders ?? {});
@@ -39,6 +41,13 @@ const orderStatusLabels = {
   error: 'Ошибка',
 };
 
+const supplyStatusLevelLabels = {
+  ok: 'В порядке',
+  warning: 'Требуется действие',
+  error: 'Проблема',
+  info: 'В работе',
+};
+
 const csrf = async () => {
   await api.get('/sanctum/csrf-cookie');
 };
@@ -65,6 +74,7 @@ const loadDashboard = async () => {
 const openSupply = async (supplyId) => {
   actionLoading.value = `open-${supplyId}`;
   errorMessage.value = '';
+  supplyStatus.value = null;
   try {
     const response = await api.get(`/api/fbs/supplies/${supplyId}`);
     selectedSupply.value = response.data;
@@ -73,6 +83,28 @@ const openSupply = async (supplyId) => {
     errorMessage.value = getErrorText(error);
   } finally {
     actionLoading.value = '';
+  }
+};
+
+const checkSupplyStatus = async () => {
+  if (!selectedSupplyId.value) return;
+
+  statusLoading.value = true;
+  errorMessage.value = '';
+  try {
+    const response = await api.get(`/api/fbs/supplies/${selectedSupplyId.value}/status`);
+    supplyStatus.value = response.data;
+    if (response.data?.supply) {
+      selectedSupply.value = {
+        ...selectedSupply.value,
+        ...response.data.supply,
+      };
+    }
+    await loadDashboard();
+  } catch (error) {
+    errorMessage.value = getErrorText(error);
+  } finally {
+    statusLoading.value = false;
   }
 };
 
@@ -583,6 +615,55 @@ onMounted(loadDashboard);
             <span>{{ selectedSupply.orders_count }} заказов</span>
           </div>
 
+          <div class="fbs-status-card" :class="`fbs-status-card--${supplyStatus?.level || 'idle'}`">
+            <div class="fbs-status-main">
+              <div>
+                <span class="fbs-status-label">WB-проверка</span>
+                <strong>
+                  {{ supplyStatus ? supplyStatus.title : 'Статус WB не проверен' }}
+                </strong>
+                <p>
+                  {{ supplyStatus ? supplyStatus.message : 'Сверяет заказы, товарные стикеры, грузоместа, QR коробов и факт передачи в WB.' }}
+                </p>
+              </div>
+              <button type="button" :disabled="statusLoading || Boolean(actionLoading)" @click="checkSupplyStatus">
+                {{ statusLoading ? 'Проверяем...' : 'Проверить WB' }}
+              </button>
+            </div>
+
+            <template v-if="supplyStatus">
+              <div class="fbs-status-metrics">
+                <span>Заказы: {{ supplyStatus.counts.local_orders }} / WB {{ supplyStatus.counts.wb_orders }}</span>
+                <span>Стикеры: {{ supplyStatus.counts.order_stickers }}</span>
+                <span>Короба: {{ supplyStatus.counts.trbx }}</span>
+                <span>QR коробов: {{ supplyStatus.counts.trbx_stickers }}</span>
+              </div>
+
+              <div class="fbs-status-meta">
+                <span>{{ supplyStatusLevelLabels[supplyStatus.level] || supplyStatus.level }}</span>
+                <span v-if="supplyStatus.wb_supply?.done">WB закрыта: {{ supplyStatus.wb_supply.closed_at || 'да' }}</span>
+                <span v-else>WB ещё не закрыта</span>
+                <span v-if="supplyStatus.checked_at">Проверено: {{ supplyStatus.checked_at }}</span>
+              </div>
+
+              <div v-if="supplyStatus.trbxes?.length" class="fbs-status-list">
+                <span v-for="trbx in supplyStatus.trbxes" :key="trbx.wb_trbx_id">
+                  Короб {{ trbx.box_number }}: {{ trbx.wb_trbx_id }} · QR {{ trbx.has_sticker ? 'есть' : 'нет' }}
+                </span>
+              </div>
+
+              <div v-if="supplyStatus.order_statuses?.length" class="fbs-status-list">
+                <span v-for="item in supplyStatus.order_statuses" :key="`${item.supplier_status}-${item.wb_status}`">
+                  {{ item.supplier_status }} / {{ item.wb_status }}: {{ item.count }}
+                </span>
+              </div>
+
+              <ul v-if="supplyStatus.issues?.length" class="fbs-status-issues">
+                <li v-for="issue in supplyStatus.issues" :key="issue">{{ issue }}</li>
+              </ul>
+            </template>
+          </div>
+
           <div class="fbs-print-actions">
             <button type="button" :disabled="Boolean(actionLoading)" @click="printPickList">Лист подбора</button>
             <button type="button" :disabled="Boolean(actionLoading) || directPrintLoading" @click="printOrderStickersDirect">
@@ -777,6 +858,88 @@ button:disabled {
   margin-bottom: 14px;
   padding-bottom: 12px;
   border-bottom: 1px solid #edf1f4;
+}
+.fbs-status-card {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 16px;
+  padding: 14px;
+  border-radius: 14px;
+  border: 1px solid #dce5ec;
+  background: #f7fafc;
+}
+.fbs-status-card--ok {
+  border-color: #9bd0b7;
+  background: #eefaf4;
+}
+.fbs-status-card--warning {
+  border-color: #e7c36c;
+  background: #fff8e7;
+}
+.fbs-status-card--error {
+  border-color: #ef9d96;
+  background: #fff0ef;
+}
+.fbs-status-card--info,
+.fbs-status-card--idle {
+  border-color: #bfd2e8;
+  background: #f1f7ff;
+}
+.fbs-status-main {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.fbs-status-main strong {
+  display: block;
+  margin-top: 3px;
+  color: #1f2933;
+  font-size: 16px;
+}
+.fbs-status-main p {
+  margin: 5px 0 0;
+  color: #52616f;
+  font-size: 12px;
+}
+.fbs-status-label {
+  color: #667583;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.fbs-status-main button {
+  flex: 0 0 auto;
+  border: 1px solid #ccd6dd;
+  background: #ffffff;
+  color: #20303d;
+  border-radius: 10px;
+  padding: 8px 12px;
+  cursor: pointer;
+  font-weight: 600;
+}
+.fbs-status-metrics,
+.fbs-status-meta,
+.fbs-status-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.fbs-status-metrics span,
+.fbs-status-meta span,
+.fbs-status-list span {
+  padding: 5px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.78);
+  color: #334250;
+  font-size: 12px;
+}
+.fbs-status-issues {
+  margin: 0;
+  padding-left: 18px;
+  color: #9d211a;
+  font-size: 12px;
 }
 .fbs-boxes {
   display: grid;
