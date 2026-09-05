@@ -48,6 +48,25 @@ const supplyStatusLevelLabels = {
   info: 'В работе',
 };
 
+const formatMoscowDateTime = (value) => {
+  if (!value) return '';
+
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) {
+    return String(value);
+  }
+
+  return new Intl.DateTimeFormat('ru-RU', {
+    timeZone: 'Europe/Moscow',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  }).format(parsed);
+};
+
 const csrf = async () => {
   await api.get('/sanctum/csrf-cookie');
 };
@@ -643,7 +662,7 @@ onMounted(loadDashboard);
                 <span>{{ supplyStatusLevelLabels[supplyStatus.level] || supplyStatus.level }}</span>
                 <span v-if="supplyStatus.wb_supply?.done">WB закрыта: {{ supplyStatus.wb_supply.closed_at || 'да' }}</span>
                 <span v-else>WB ещё не закрыта</span>
-                <span v-if="supplyStatus.checked_at">Проверено: {{ supplyStatus.checked_at }}</span>
+                <span v-if="supplyStatus.checked_at">Проверено: {{ formatMoscowDateTime(supplyStatus.checked_at) }} МСК</span>
               </div>
 
               <div v-if="supplyStatus.trbxes?.length" class="fbs-status-list">
