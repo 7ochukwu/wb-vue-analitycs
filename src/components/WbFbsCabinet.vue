@@ -15,6 +15,7 @@ const latestSupplies = computed(() => dashboard.value?.latest_supplies ?? []);
 const counters = computed(() => dashboard.value?.orders ?? {});
 const selectedSupplyId = computed(() => selectedSupply.value?.id ?? null);
 const maxBoxCount = computed(() => Math.max(1, Math.floor(Number(selectedSupply.value?.orders_count || 1) / 2)));
+const groupedOrders = computed(() => groupOrdersByProduct(selectedSupply.value?.orders ?? []));
 
 const statusLabels = {
   draft: 'Черновик',
@@ -168,6 +169,57 @@ const appendBytes = (target, bytes) => {
   }
 };
 
+const normalizePrintText = (value, fallback = '-') => {
+  const text = String(value ?? '').trim();
+  return (text === '' ? fallback : text)
+    .replace(/[^\x20-\x7E]/g, '?')
+    .slice(0, 34);
+};
+
+const tsplQuoted = (value) => normalizePrintText(value)
+  .replaceAll('\\', '/')
+  .replaceAll('"', "'");
+
+const productGroupKey = (item) => [
+  normalizePrintText(item?.article, 'NO-ARTICLE'),
+  normalizePrintText(item?.size, '-'),
+  normalizePrintText(item?.barcode, '-'),
+].join('|');
+
+const productGroupTitle = (item) => {
+  const article = normalizePrintText(item?.article, 'NO-ARTICLE');
+  const size = normalizePrintText(item?.size, '-');
+  return size === '-' ? article : `${article} / ${size}`;
+};
+
+function groupOrdersByProduct(orders) {
+  const groups = new Map();
+
+  for (const order of orders) {
+    const key = productGroupKey(order);
+    if (!groups.has(key)) {
+      groups.set(key, {
+        key,
+        title: productGroupTitle(order),
+        article: normalizePrintText(order?.article, 'NO-ARTICLE'),
+        size: normalizePrintText(order?.size, '-'),
+        barcode: normalizePrintText(order?.barcode, '-'),
+        items: [],
+      });
+    }
+
+    groups.get(key).items.push(order);
+  }
+
+  return Array.from(groups.values())
+    .map(group => ({
+      ...group,
+      items: group.items.sort((left, right) => Number(left?.wb_order_id ?? 0) - Number(right?.wb_order_id ?? 0)),
+    }))
+    .sort((left, right) => [left.article.toLowerCase(), left.size, left.barcode].join('|')
+      .localeCompare([right.article.toLowerCase(), right.size, right.barcode].join('|')));
+}
+
 const stickerToTspl = async (sticker, labelWidth = 320, labelHeight = 240) => {
   const image = await loadImage(imageSrc(sticker));
   const canvas = document.createElement('canvas');
@@ -216,11 +268,67 @@ const stickerToTspl = async (sticker, labelWidth = 320, labelHeight = 240) => {
   return bytes;
 };
 
-const buildTsplBatch = async (stickers) => {
+const separatorToTspl = (group, mode) => {
+  const title = mode === 'start' ? 'START GROUP' : 'END GROUP';
+  const article = normalizePrintText(group?.article, 'NO-ARTICLE');
+  const size = normalizePrintText(group?.size, '-');
+  const barcode = normalizePrintText(group?.barcode, '-');
+  const quantity = Number(group?.items?.length || 0);
+
+  return encodeAscii([
+    'SIZE 40 mm,30 mm',
+    'GAP 2 mm,0 mm',
+    'DIRECTION 1',
+    'CLS',
+    'BOX 0,0,319,239,2',
+    'TEXT 16,18,"3",0,1,1,"' + title + '"',
+    'TEXT 16,58,"3",0,1,1,"ART: ' + tsplQuoted(article) + '"',
+    'TEXT 16,92,"3",0,1,1,"SIZE: ' + tsplQuoted(size) + '"',
+    'TEXT 16,126,"3",0,1,1,"QTY: ' + quantity + '"',
+    'TEXT 16,160,"2",0,1,1,"BC: ' + tsplQuoted(barcode) + '"',
+    'PRINT 1,1',
+    '',
+  ].join('\r\n'));
+};
+
+const buildStickerGroups = (stickers) => {
+  const ordersById = new Map((selectedSupply.value?.orders ?? [])
+    .map(order => [Number(order?.wb_order_id), order]));
+  const fallbackOrder = {
+    article: 'NO-ARTICLE',
+    size: '-',
+    barcode: '-',
+  };
+  const groups = groupOrdersByProduct(stickers.map(sticker => ({
+    ...fallbackOrder,
+    ...ordersById.get(Number(sticker?.wb_order_id)),
+    sticker,
+  })));
+
+  return groups.map(group => ({
+    ...group,
+    stickers: group.items.map(item => item.sticker).filter(Boolean),
+  }));
+};
+
+const buildTsplBatch = async (stickers, { grouped = true } = {}) => {
   const bytes = [];
-  for (const sticker of stickers) {
-    appendBytes(bytes, await stickerToTspl(sticker));
+  const groups = grouped ? buildStickerGroups(stickers) : [{ items: stickers, stickers }];
+
+  for (const group of groups) {
+    if (grouped) {
+      appendBytes(bytes, separatorToTspl(group, 'start'));
+    }
+
+    for (const sticker of group.stickers) {
+      appendBytes(bytes, await stickerToTspl(sticker));
+    }
+
+    if (grouped) {
+      appendBytes(bytes, separatorToTspl(group, 'end'));
+    }
   }
+
   return new Uint8Array(bytes);
 };
 
@@ -236,7 +344,7 @@ const printOrderStickersDirect = async () => {
       throw new Error('Нет сохранённых FBS-стикеров для печати');
     }
 
-    const payload = await buildTsplBatch(stickers);
+    const payload = await buildTsplBatch(stickers, { grouped: true });
     const printResponse = await fetch('/api/print/raw?printer=Xprinter_XP_DT426B', {
       method: 'POST',
       headers: {
@@ -412,10 +520,20 @@ onMounted(loadDashboard);
           <div class="fbs-print-actions">
             <button type="button" :disabled="Boolean(actionLoading)" @click="printPickList">Лист подбора</button>
             <button type="button" :disabled="Boolean(actionLoading) || directPrintLoading" @click="printOrderStickersDirect">
-              {{ directPrintLoading ? 'Печатаем...' : 'FBS-стикеры на Xprinter' }}
+              {{ directPrintLoading ? 'Печатаем...' : 'FBS-стикеры на Xprinter по группам' }}
             </button>
             <button type="button" :disabled="Boolean(actionLoading)" @click="printOrderStickers">FBS-стикеры через окно</button>
             <button type="button" :disabled="Boolean(actionLoading)" @click="printTrbxStickers">QR коробов</button>
+          </div>
+
+          <div v-if="groupedOrders.length > 0" class="fbs-groups">
+            <h3>Порядок прямой печати</h3>
+            <p>Перед каждой группой и после неё печатается отдельный служебный разделитель.</p>
+            <div v-for="group in groupedOrders" :key="group.key" class="fbs-group-row">
+              <span>{{ group.title }}</span>
+              <strong>{{ group.items.length }} шт.</strong>
+              <small>{{ group.barcode }}</small>
+            </div>
           </div>
 
           <div class="fbs-boxes">
@@ -616,6 +734,41 @@ button:disabled {
   grid-template-columns: none !important;
   align-items: center;
   gap: 8px !important;
+}
+.fbs-groups {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 16px;
+  padding: 12px;
+  border-radius: 12px;
+  background: #fff8eb;
+  border: 1px solid #f2dfbc;
+}
+.fbs-groups h3 {
+  margin: 0;
+  font-size: 14px;
+}
+.fbs-groups p {
+  margin: 0 0 4px;
+  color: #76664e;
+  font-size: 12px;
+}
+.fbs-group-row {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  gap: 8px;
+  align-items: center;
+  padding: 7px 8px;
+  border-radius: 8px;
+  background: #ffffff;
+  font-size: 12px;
+}
+.fbs-group-row strong {
+  color: #193d2f;
+}
+.fbs-group-row small {
+  color: #6b7785;
+  text-align: right;
 }
 .fbs-orders {
   display: grid;
