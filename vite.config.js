@@ -17,6 +17,7 @@ export default defineConfig(({ command }) => ({
     },
     proxy: {
       '/api/wb': 'http://localhost:3000',
+      '/api/print': 'http://localhost:3000',
       '/api': {
         target: apiProxyTarget,
         changeOrigin: true,

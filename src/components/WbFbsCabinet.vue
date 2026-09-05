@@ -9,6 +9,7 @@ const actionLoading = ref('');
 const errorMessage = ref('');
 const boxCount = ref(1);
 const sendToDelivery = ref(false);
+const directPrintLoading = ref(false);
 
 const latestSupplies = computed(() => dashboard.value?.latest_supplies ?? []);
 const counters = computed(() => dashboard.value?.orders ?? {});
@@ -150,6 +151,109 @@ const imageSrc = (sticker) => {
   const content = String(sticker?.file_content ?? '');
   if (type === 'svg') return `data:image/svg+xml;base64,${content}`;
   return `data:image/png;base64,${content}`;
+};
+
+const loadImage = (src) => new Promise((resolve, reject) => {
+  const image = new Image();
+  image.onload = () => resolve(image);
+  image.onerror = () => reject(new Error('Не удалось прочитать изображение стикера'));
+  image.src = src;
+});
+
+const encodeAscii = (value) => new TextEncoder().encode(value);
+
+const appendBytes = (target, bytes) => {
+  for (const byte of bytes) {
+    target.push(byte);
+  }
+};
+
+const stickerToTspl = async (sticker, labelWidth = 320, labelHeight = 240) => {
+  const image = await loadImage(imageSrc(sticker));
+  const canvas = document.createElement('canvas');
+  canvas.width = labelWidth;
+  canvas.height = labelHeight;
+
+  const context = canvas.getContext('2d', { willReadFrequently: true });
+  if (!context) {
+    throw new Error('Canvas недоступен для подготовки печати');
+  }
+
+  context.fillStyle = '#ffffff';
+  context.fillRect(0, 0, labelWidth, labelHeight);
+
+  const scale = Math.min(labelWidth / image.width, labelHeight / image.height);
+  const width = Math.max(1, Math.round(image.width * scale));
+  const height = Math.max(1, Math.round(image.height * scale));
+  const x = Math.floor((labelWidth - width) / 2);
+  const y = Math.floor((labelHeight - height) / 2);
+  context.drawImage(image, x, y, width, height);
+
+  const pixels = context.getImageData(0, 0, labelWidth, labelHeight).data;
+  const widthBytes = Math.ceil(labelWidth / 8);
+  const bitmap = new Uint8Array(widthBytes * labelHeight);
+
+  for (let yy = 0; yy < labelHeight; yy += 1) {
+    for (let xx = 0; xx < labelWidth; xx += 1) {
+      const pixelIndex = (yy * labelWidth + xx) * 4;
+      const alpha = pixels[pixelIndex + 3];
+      const luminance = (pixels[pixelIndex] * 0.299) + (pixels[pixelIndex + 1] * 0.587) + (pixels[pixelIndex + 2] * 0.114);
+      if (alpha > 0 && luminance < 180) {
+        bitmap[(yy * widthBytes) + Math.floor(xx / 8)] |= 0x80 >> (xx % 8);
+      }
+    }
+  }
+
+  const bytes = [];
+  appendBytes(bytes, encodeAscii('SIZE 40 mm,30 mm\r\n'));
+  appendBytes(bytes, encodeAscii('GAP 2 mm,0 mm\r\n'));
+  appendBytes(bytes, encodeAscii('DIRECTION 1\r\n'));
+  appendBytes(bytes, encodeAscii('CLS\r\n'));
+  appendBytes(bytes, encodeAscii(`BITMAP 0,0,${widthBytes},${labelHeight},0,`));
+  appendBytes(bytes, bitmap);
+  appendBytes(bytes, encodeAscii('\r\nPRINT 1,1\r\n'));
+
+  return bytes;
+};
+
+const buildTsplBatch = async (stickers) => {
+  const bytes = [];
+  for (const sticker of stickers) {
+    appendBytes(bytes, await stickerToTspl(sticker));
+  }
+  return new Uint8Array(bytes);
+};
+
+const printOrderStickersDirect = async () => {
+  if (!selectedSupplyId.value) return;
+
+  directPrintLoading.value = true;
+  errorMessage.value = '';
+  try {
+    const response = await api.get(`/api/fbs/supplies/${selectedSupplyId.value}/stickers`);
+    const stickers = response.data?.stickers ?? [];
+    if (stickers.length === 0) {
+      throw new Error('Нет сохранённых FBS-стикеров для печати');
+    }
+
+    const payload = await buildTsplBatch(stickers);
+    const printResponse = await fetch('/api/print/raw?printer=Xprinter_XP_DT426B', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/octet-stream',
+      },
+      body: payload,
+    });
+
+    const result = await printResponse.json().catch(() => ({}));
+    if (!printResponse.ok) {
+      throw new Error(result?.error || 'Локальная печать не выполнена');
+    }
+  } catch (error) {
+    errorMessage.value = getErrorText(error);
+  } finally {
+    directPrintLoading.value = false;
+  }
 };
 
 const openPrintWindow = (title, body, style = '') => {
@@ -307,7 +411,10 @@ onMounted(loadDashboard);
 
           <div class="fbs-print-actions">
             <button type="button" :disabled="Boolean(actionLoading)" @click="printPickList">Лист подбора</button>
-            <button type="button" :disabled="Boolean(actionLoading)" @click="printOrderStickers">FBS-стикеры</button>
+            <button type="button" :disabled="Boolean(actionLoading) || directPrintLoading" @click="printOrderStickersDirect">
+              {{ directPrintLoading ? 'Печатаем...' : 'FBS-стикеры на Xprinter' }}
+            </button>
+            <button type="button" :disabled="Boolean(actionLoading)" @click="printOrderStickers">FBS-стикеры через окно</button>
             <button type="button" :disabled="Boolean(actionLoading)" @click="printTrbxStickers">QR коробов</button>
           </div>
 
