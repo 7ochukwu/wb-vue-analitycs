@@ -10,6 +10,7 @@ const errorMessage = ref('');
 const boxCount = ref(1);
 const sendToDelivery = ref(false);
 const directPrintLoading = ref(false);
+const trbxDirectPrintLoading = ref(false);
 
 const latestSupplies = computed(() => dashboard.value?.latest_supplies ?? []);
 const counters = computed(() => dashboard.value?.orders ?? {});
@@ -220,7 +221,13 @@ function groupOrdersByProduct(orders) {
       .localeCompare([right.article.toLowerCase(), right.size, right.barcode].join('|')));
 }
 
-const stickerToTspl = async (sticker, labelWidth = 320, labelHeight = 240) => {
+const imageToTspl = async (sticker, {
+  labelWidth = 320,
+  labelHeight = 240,
+  widthMm = 40,
+  heightMm = 30,
+  threshold = 180,
+} = {}) => {
   const image = await loadImage(imageSrc(sticker));
   const canvas = document.createElement('canvas');
   canvas.width = labelWidth;
@@ -250,14 +257,14 @@ const stickerToTspl = async (sticker, labelWidth = 320, labelHeight = 240) => {
       const pixelIndex = (yy * labelWidth + xx) * 4;
       const alpha = pixels[pixelIndex + 3];
       const luminance = (pixels[pixelIndex] * 0.299) + (pixels[pixelIndex + 1] * 0.587) + (pixels[pixelIndex + 2] * 0.114);
-      if (alpha > 0 && luminance < 180) {
+      if (alpha > 0 && luminance < threshold) {
         bitmap[(yy * widthBytes) + Math.floor(xx / 8)] |= 0x80 >> (xx % 8);
       }
     }
   }
 
   const bytes = [];
-  appendBytes(bytes, encodeAscii('SIZE 40 mm,30 mm\r\n'));
+  appendBytes(bytes, encodeAscii(`SIZE ${widthMm} mm,${heightMm} mm\r\n`));
   appendBytes(bytes, encodeAscii('GAP 2 mm,0 mm\r\n'));
   appendBytes(bytes, encodeAscii('DIRECTION 1\r\n'));
   appendBytes(bytes, encodeAscii('CLS\r\n'));
@@ -267,6 +274,13 @@ const stickerToTspl = async (sticker, labelWidth = 320, labelHeight = 240) => {
 
   return bytes;
 };
+
+const stickerToTspl = async (sticker) => imageToTspl(sticker, {
+  labelWidth: 320,
+  labelHeight: 240,
+  widthMm: 40,
+  heightMm: 30,
+});
 
 const separatorToTspl = (group, mode) => {
   const title = mode === 'start' ? 'START GROUP' : 'END GROUP';
@@ -361,6 +375,48 @@ const printOrderStickersDirect = async () => {
     errorMessage.value = getErrorText(error);
   } finally {
     directPrintLoading.value = false;
+  }
+};
+
+const printTrbxStickersDirect40x30 = async () => {
+  if (!selectedSupplyId.value) return;
+
+  trbxDirectPrintLoading.value = true;
+  errorMessage.value = '';
+  try {
+    const response = await api.get(`/api/fbs/supplies/${selectedSupplyId.value}/trbx-stickers`);
+    const stickers = response.data?.stickers ?? [];
+    if (stickers.length === 0) {
+      throw new Error('Нет сохранённых QR грузомест. Сначала нажмите "Подготовить короба".');
+    }
+
+    const bytes = [];
+    for (const sticker of stickers) {
+      appendBytes(bytes, await imageToTspl(sticker, {
+        labelWidth: 320,
+        labelHeight: 240,
+        widthMm: 40,
+        heightMm: 30,
+        threshold: 190,
+      }));
+    }
+
+    const printResponse = await fetch('/api/print/raw?printer=Xprinter_XP_DT426B', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/octet-stream',
+      },
+      body: new Uint8Array(bytes),
+    });
+
+    const result = await printResponse.json().catch(() => ({}));
+    if (!printResponse.ok) {
+      throw new Error(result?.error || 'Локальная печать QR не выполнена');
+    }
+  } catch (error) {
+    errorMessage.value = getErrorText(error);
+  } finally {
+    trbxDirectPrintLoading.value = false;
   }
 };
 
@@ -523,7 +579,10 @@ onMounted(loadDashboard);
               {{ directPrintLoading ? 'Печатаем...' : 'FBS-стикеры на Xprinter по группам' }}
             </button>
             <button type="button" :disabled="Boolean(actionLoading)" @click="printOrderStickers">FBS-стикеры через окно</button>
-            <button type="button" :disabled="Boolean(actionLoading)" @click="printTrbxStickers">QR коробов</button>
+            <button type="button" :disabled="Boolean(actionLoading) || trbxDirectPrintLoading" @click="printTrbxStickersDirect40x30">
+              {{ trbxDirectPrintLoading ? 'Печатаем QR...' : 'QR коробов на Xprinter 40×30' }}
+            </button>
+            <button type="button" :disabled="Boolean(actionLoading)" @click="printTrbxStickers">QR коробов через окно 58×40</button>
           </div>
 
           <div v-if="groupedOrders.length > 0" class="fbs-groups">
