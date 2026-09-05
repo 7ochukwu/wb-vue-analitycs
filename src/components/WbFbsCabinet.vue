@@ -227,6 +227,7 @@ const imageToTspl = async (sticker, {
   widthMm = 40,
   heightMm = 30,
   threshold = 180,
+  invertBitmap = true,
 } = {}) => {
   const image = await loadImage(imageSrc(sticker));
   const canvas = document.createElement('canvas');
@@ -251,6 +252,9 @@ const imageToTspl = async (sticker, {
   const pixels = context.getImageData(0, 0, labelWidth, labelHeight).data;
   const widthBytes = Math.ceil(labelWidth / 8);
   const bitmap = new Uint8Array(widthBytes * labelHeight);
+  if (invertBitmap) {
+    bitmap.fill(0xff);
+  }
 
   for (let yy = 0; yy < labelHeight; yy += 1) {
     for (let xx = 0; xx < labelWidth; xx += 1) {
@@ -258,7 +262,13 @@ const imageToTspl = async (sticker, {
       const alpha = pixels[pixelIndex + 3];
       const luminance = (pixels[pixelIndex] * 0.299) + (pixels[pixelIndex + 1] * 0.587) + (pixels[pixelIndex + 2] * 0.114);
       if (alpha > 0 && luminance < threshold) {
-        bitmap[(yy * widthBytes) + Math.floor(xx / 8)] |= 0x80 >> (xx % 8);
+        const byteIndex = (yy * widthBytes) + Math.floor(xx / 8);
+        const bitMask = 0x80 >> (xx % 8);
+        if (invertBitmap) {
+          bitmap[byteIndex] &= ~bitMask;
+        } else {
+          bitmap[byteIndex] |= bitMask;
+        }
       }
     }
   }
