@@ -1,0 +1,540 @@
+<script setup>
+import { computed, onMounted, ref } from 'vue';
+import api from '../api';
+
+const dashboard = ref(null);
+const selectedSupply = ref(null);
+const loading = ref(false);
+const actionLoading = ref('');
+const errorMessage = ref('');
+const boxCount = ref(1);
+const sendToDelivery = ref(false);
+
+const latestSupplies = computed(() => dashboard.value?.latest_supplies ?? []);
+const counters = computed(() => dashboard.value?.orders ?? {});
+const selectedSupplyId = computed(() => selectedSupply.value?.id ?? null);
+const maxBoxCount = computed(() => Math.max(1, Math.floor(Number(selectedSupply.value?.orders_count || 1) / 2)));
+
+const statusLabels = {
+  draft: 'Черновик',
+  created: 'Создана в WB',
+  orders_linked: 'Заказы связаны',
+  orders_added: 'Заказы добавлены',
+  assembling: 'Ожидает физической сборки',
+  ready_to_pvz: 'Готова к ПВЗ',
+  delivered: 'Передана в доставку',
+  error: 'Ошибка',
+};
+
+const orderStatusLabels = {
+  new: 'Новый',
+  forming: 'Формируется',
+  assembling: 'На сборке',
+  ready_to_pvz: 'Готов к ПВЗ',
+  delivered: 'Передан',
+  excluded: 'Исключен',
+  error: 'Ошибка',
+};
+
+const csrf = async () => {
+  await api.get('/sanctum/csrf-cookie');
+};
+
+const getErrorText = (error) => {
+  const payload = error?.response?.data;
+  if (payload?.message) return String(payload.message);
+  return error?.message ? String(error.message) : 'Операция не выполнена';
+};
+
+const loadDashboard = async () => {
+  loading.value = true;
+  errorMessage.value = '';
+  try {
+    const response = await api.get('/api/fbs/dashboard');
+    dashboard.value = response.data;
+  } catch (error) {
+    errorMessage.value = getErrorText(error);
+  } finally {
+    loading.value = false;
+  }
+};
+
+const openSupply = async (supplyId) => {
+  actionLoading.value = `open-${supplyId}`;
+  errorMessage.value = '';
+  try {
+    const response = await api.get(`/api/fbs/supplies/${supplyId}`);
+    selectedSupply.value = response.data;
+    boxCount.value = Math.max(1, Number(response.data?.trbx_count || 1));
+  } catch (error) {
+    errorMessage.value = getErrorText(error);
+  } finally {
+    actionLoading.value = '';
+  }
+};
+
+const syncOrders = async () => {
+  actionLoading.value = 'sync';
+  errorMessage.value = '';
+  try {
+    await csrf();
+    await api.post('/api/fbs/orders/sync');
+    await loadDashboard();
+  } catch (error) {
+    errorMessage.value = getErrorText(error);
+  } finally {
+    actionLoading.value = '';
+  }
+};
+
+const formSupply = async () => {
+  const count = Number(counters.value?.new || 0);
+  if (!window.confirm(`Будет обработано новых заказов: ${count}. Продолжить?`)) {
+    return;
+  }
+
+  actionLoading.value = 'form';
+  errorMessage.value = '';
+  try {
+    await csrf();
+    const response = await api.post('/api/fbs/supplies/form', { sticker_type: 'png' });
+    await loadDashboard();
+    const supply = response.data?.processed?.[0] ?? dashboard.value?.latest_supplies?.[0] ?? null;
+    if (supply?.id) {
+      await openSupply(supply.id);
+    }
+  } catch (error) {
+    errorMessage.value = getErrorText(error);
+  } finally {
+    actionLoading.value = '';
+  }
+};
+
+const prepareShipment = async () => {
+  if (!selectedSupplyId.value) return;
+  const message = sendToDelivery.value
+    ? 'Будут созданы/обновлены грузоместа, получены QR и поставка будет передана в доставку WB. Продолжить?'
+    : 'Будут созданы/обновлены грузоместа и получены QR. Поставка не будет закрыта в доставку. Продолжить?';
+
+  if (!window.confirm(message)) {
+    return;
+  }
+
+  actionLoading.value = 'prepare';
+  errorMessage.value = '';
+  try {
+    await csrf();
+    const response = await api.post(`/api/fbs/supplies/${selectedSupplyId.value}/prepare-shipment`, {
+      box_count: Math.min(maxBoxCount.value, Math.max(1, Number(boxCount.value) || 1)),
+      sticker_type: 'png',
+      deliver: Boolean(sendToDelivery.value),
+    });
+    selectedSupply.value = response.data;
+    await loadDashboard();
+  } catch (error) {
+    errorMessage.value = getErrorText(error);
+  } finally {
+    actionLoading.value = '';
+  }
+};
+
+const htmlEscape = (value) => String(value ?? '')
+  .replaceAll('&', '&amp;')
+  .replaceAll('<', '&lt;')
+  .replaceAll('>', '&gt;')
+  .replaceAll('"', '&quot;')
+  .replaceAll("'", '&#039;');
+
+const imageSrc = (sticker) => {
+  const type = String(sticker?.type ?? 'png').toLowerCase();
+  const content = String(sticker?.file_content ?? '');
+  if (type === 'svg') return `data:image/svg+xml;base64,${content}`;
+  return `data:image/png;base64,${content}`;
+};
+
+const openPrintWindow = (title, body, style = '') => {
+  const printWindow = window.open('', '_blank');
+  if (!printWindow) {
+    errorMessage.value = 'Браузер заблокировал окно печати';
+    return;
+  }
+
+  printWindow.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${htmlEscape(title)}</title><style>${style}</style></head><body>${body}</body></html>`);
+  printWindow.document.close();
+  printWindow.focus();
+  setTimeout(() => printWindow.print(), 250);
+};
+
+const printPickList = async () => {
+  if (!selectedSupplyId.value) return;
+  actionLoading.value = 'pick-list';
+  errorMessage.value = '';
+  try {
+    const response = await api.get(`/api/fbs/supplies/${selectedSupplyId.value}/pick-list`);
+    const supply = response.data?.supply ?? {};
+    const rows = (response.data?.items ?? []).map(item => `
+      <tr>
+        <td>${htmlEscape(item.article)}</td>
+        <td>${htmlEscape(item.size)}</td>
+        <td>${htmlEscape(item.barcode)}</td>
+        <td>${htmlEscape(item.quantity)}</td>
+      </tr>
+    `).join('');
+
+    openPrintWindow(
+      `Лист подбора ${supply.wb_supply_id ?? supply.id}`,
+      `<h1>Лист подбора</h1><p>Поставка: ${htmlEscape(supply.wb_supply_id ?? supply.name)}</p><p>Заказов: ${htmlEscape(supply.orders_count)}</p><table><thead><tr><th>Артикул</th><th>Размер</th><th>ШК</th><th>Кол-во</th></tr></thead><tbody>${rows}</tbody></table>`,
+      'body{font-family:Arial,sans-serif;padding:18px;color:#111}h1{font-size:22px;margin:0 0 12px}table{width:100%;border-collapse:collapse}th,td{border:1px solid #999;padding:6px 8px;text-align:left}th{background:#eee}'
+    );
+  } catch (error) {
+    errorMessage.value = getErrorText(error);
+  } finally {
+    actionLoading.value = '';
+  }
+};
+
+const printOrderStickers = async () => {
+  if (!selectedSupplyId.value) return;
+  actionLoading.value = 'stickers';
+  errorMessage.value = '';
+  try {
+    const response = await api.get(`/api/fbs/supplies/${selectedSupplyId.value}/stickers`);
+    const stickers = response.data?.stickers ?? [];
+    const body = stickers.map(sticker => `<section class="label"><img src="${imageSrc(sticker)}" alt="${htmlEscape(sticker.wb_order_id)}"></section>`).join('');
+    openPrintWindow('FBS-стикеры WB', body, '@page{size:40mm 30mm;margin:0}body{margin:0}.label{width:40mm;height:30mm;page-break-after:always;display:flex;align-items:center;justify-content:center;overflow:hidden}.label img{width:40mm;height:30mm;object-fit:contain}');
+  } catch (error) {
+    errorMessage.value = getErrorText(error);
+  } finally {
+    actionLoading.value = '';
+  }
+};
+
+const printTrbxStickers = async () => {
+  if (!selectedSupplyId.value) return;
+  actionLoading.value = 'trbx-stickers';
+  errorMessage.value = '';
+  try {
+    const response = await api.get(`/api/fbs/supplies/${selectedSupplyId.value}/trbx-stickers`);
+    const stickers = response.data?.stickers ?? [];
+    const body = stickers.map(sticker => `<section class="label"><div class="box">Короб ${htmlEscape(sticker.box_number)}</div><img src="${imageSrc(sticker)}" alt="${htmlEscape(sticker.wb_trbx_id)}"></section>`).join('');
+    openPrintWindow('QR грузомест WB', body, '@page{size:58mm 40mm;margin:0}body{margin:0}.label{width:58mm;height:40mm;page-break-after:always;display:flex;flex-direction:column;align-items:center;justify-content:center;overflow:hidden}.box{font:700 9px Arial,sans-serif;margin-bottom:1mm}.label img{width:58mm;height:35mm;object-fit:contain}');
+  } catch (error) {
+    errorMessage.value = getErrorText(error);
+  } finally {
+    actionLoading.value = '';
+  }
+};
+
+onMounted(loadDashboard);
+</script>
+
+<template>
+  <section class="fbs-cabinet">
+    <header class="fbs-hero">
+      <div>
+        <p class="fbs-kicker">Wildberries FBS</p>
+        <h1>Поставки через ПВЗ</h1>
+        <p class="fbs-subtitle">Операционный экран: обновить заказы, сформировать поставку, распечатать стикеры и QR коробов.</p>
+      </div>
+      <button class="fbs-secondary" type="button" :disabled="loading" @click="loadDashboard">
+        {{ loading ? 'Обновляем...' : 'Обновить экран' }}
+      </button>
+    </header>
+
+    <p v-if="dashboard && !dashboard.token_configured" class="fbs-alert">
+      Не настроен WB Marketplace token. Добавьте WB_MARKETPLACE_TOKEN на backend.
+    </p>
+    <p v-if="errorMessage" class="fbs-alert fbs-alert--error">{{ errorMessage }}</p>
+
+    <div class="fbs-stats">
+      <article>
+        <span>Новые</span>
+        <strong>{{ counters.new ?? 0 }}</strong>
+      </article>
+      <article>
+        <span>В сборке</span>
+        <strong>{{ counters.assembling ?? 0 }}</strong>
+      </article>
+      <article>
+        <span>К ПВЗ</span>
+        <strong>{{ counters.ready_to_pvz ?? 0 }}</strong>
+      </article>
+      <article>
+        <span>Исключены</span>
+        <strong>{{ counters.excluded ?? 0 }}</strong>
+      </article>
+    </div>
+
+    <div class="fbs-actions">
+      <button type="button" :disabled="Boolean(actionLoading)" @click="syncOrders">
+        {{ actionLoading === 'sync' ? 'Получаем...' : 'Получить новые заказы' }}
+      </button>
+      <button class="fbs-primary" type="button" :disabled="Boolean(actionLoading)" @click="formSupply">
+        {{ actionLoading === 'form' ? 'Формируем...' : 'Сформировать поставку' }}
+      </button>
+    </div>
+
+    <div class="fbs-grid">
+      <section class="fbs-panel">
+        <h2>Последние поставки</h2>
+        <p v-if="latestSupplies.length === 0" class="fbs-empty">Поставок пока нет.</p>
+        <button
+          v-for="supply in latestSupplies"
+          :key="supply.id"
+          class="fbs-supply-card"
+          type="button"
+          @click="openSupply(supply.id)"
+        >
+          <span class="fbs-supply-title">{{ supply.wb_supply_id || supply.name }}</span>
+          <span>{{ statusLabels[supply.local_status] || supply.local_status }}</span>
+          <span>{{ supply.orders_count }} заказов · {{ supply.stickers_count }} стикеров · {{ supply.trbx_count }} коробов</span>
+          <span v-if="supply.last_error" class="fbs-card-error">{{ supply.last_error }}</span>
+        </button>
+      </section>
+
+      <section class="fbs-panel fbs-panel--detail">
+        <h2>Поставка</h2>
+        <p v-if="!selectedSupply" class="fbs-empty">Откройте поставку из списка.</p>
+
+        <template v-else>
+          <div class="fbs-detail-head">
+            <div>
+              <strong>{{ selectedSupply.wb_supply_id || selectedSupply.name }}</strong>
+              <span>{{ statusLabels[selectedSupply.local_status] || selectedSupply.local_status }}</span>
+            </div>
+            <span>{{ selectedSupply.orders_count }} заказов</span>
+          </div>
+
+          <div class="fbs-print-actions">
+            <button type="button" :disabled="Boolean(actionLoading)" @click="printPickList">Лист подбора</button>
+            <button type="button" :disabled="Boolean(actionLoading)" @click="printOrderStickers">FBS-стикеры</button>
+            <button type="button" :disabled="Boolean(actionLoading)" @click="printTrbxStickers">QR коробов</button>
+          </div>
+
+          <div class="fbs-boxes">
+            <label>
+              <span>Количество коробов</span>
+              <input v-model.number="boxCount" type="number" min="1" :max="maxBoxCount">
+              <small>Максимум по ограничению WB: {{ maxBoxCount }}</small>
+            </label>
+            <label class="fbs-check">
+              <input v-model="sendToDelivery" type="checkbox">
+              <span>Сразу передать поставку в доставку WB</span>
+            </label>
+            <button class="fbs-primary" type="button" :disabled="Boolean(actionLoading)" @click="prepareShipment">
+              {{ actionLoading === 'prepare' ? 'Готовим...' : 'Подготовить короба' }}
+            </button>
+          </div>
+
+          <div class="fbs-orders">
+            <div v-for="order in selectedSupply.orders" :key="order.wb_order_id" class="fbs-order-row">
+              <span>{{ order.article || 'без артикула' }}</span>
+              <span>{{ order.size || '-' }}</span>
+              <span>{{ order.wb_order_id }}</span>
+              <span>{{ orderStatusLabels[order.local_status] || order.local_status }}</span>
+            </div>
+          </div>
+        </template>
+      </section>
+    </div>
+  </section>
+</template>
+
+<style scoped>
+.fbs-cabinet {
+  min-height: calc(100vh - 40px);
+  padding: 22px;
+  color: #1f2933;
+}
+.fbs-hero {
+  display: flex;
+  justify-content: space-between;
+  gap: 18px;
+  align-items: flex-start;
+  margin-bottom: 18px;
+  padding: 20px;
+  border-radius: 18px;
+  background: linear-gradient(135deg, #fff7ed 0%, #e8f7ef 58%, #edf4ff 100%);
+  border: 1px solid rgba(31, 41, 51, 0.08);
+}
+.fbs-kicker {
+  margin: 0 0 4px;
+  font-size: 12px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: #8a4d0f;
+}
+.fbs-hero h1 {
+  margin: 0;
+  font-size: 34px;
+  line-height: 1;
+}
+.fbs-subtitle {
+  max-width: 680px;
+  margin: 10px 0 0;
+  color: #52616f;
+}
+.fbs-alert {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #fff8d7;
+  color: #674500;
+}
+.fbs-alert--error {
+  background: #ffe8e6;
+  color: #a11812;
+}
+.fbs-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(120px, 1fr));
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.fbs-stats article {
+  padding: 16px;
+  border-radius: 16px;
+  background: #ffffff;
+  border: 1px solid #dfe5ea;
+}
+.fbs-stats span,
+.fbs-supply-card span,
+.fbs-detail-head span {
+  display: block;
+  color: #667583;
+  font-size: 12px;
+}
+.fbs-stats strong {
+  display: block;
+  margin-top: 4px;
+  font-size: 30px;
+}
+.fbs-actions,
+.fbs-print-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+.fbs-actions button,
+.fbs-print-actions button,
+.fbs-secondary,
+.fbs-primary {
+  border: 1px solid #ccd6dd;
+  background: #ffffff;
+  color: #20303d;
+  border-radius: 10px;
+  padding: 10px 14px;
+  cursor: pointer;
+  font-weight: 600;
+}
+.fbs-primary {
+  background: #193d2f;
+  color: #ffffff;
+  border-color: #193d2f;
+}
+button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.fbs-grid {
+  display: grid;
+  grid-template-columns: minmax(260px, 360px) 1fr;
+  gap: 16px;
+}
+.fbs-panel {
+  background: #ffffff;
+  border: 1px solid #dfe5ea;
+  border-radius: 18px;
+  padding: 16px;
+}
+.fbs-panel h2 {
+  margin: 0 0 12px;
+  font-size: 18px;
+}
+.fbs-empty {
+  color: #6b7785;
+}
+.fbs-supply-card {
+  display: block;
+  width: 100%;
+  text-align: left;
+  margin-bottom: 10px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid #d8e0e7;
+  background: #f8fafb;
+  cursor: pointer;
+}
+.fbs-supply-title,
+.fbs-detail-head strong {
+  color: #1f2933;
+  font-size: 15px;
+  font-weight: 700;
+}
+.fbs-card-error {
+  margin-top: 4px;
+  color: #a11812 !important;
+}
+.fbs-detail-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid #edf1f4;
+}
+.fbs-boxes {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 16px;
+  padding: 12px;
+  border-radius: 12px;
+  background: #f6f8f6;
+}
+.fbs-boxes label {
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+  color: #52616f;
+}
+.fbs-boxes input[type='number'] {
+  width: 120px;
+  padding: 8px;
+  border: 1px solid #cad5dd;
+  border-radius: 8px;
+}
+.fbs-check {
+  display: flex !important;
+  grid-template-columns: none !important;
+  align-items: center;
+  gap: 8px !important;
+}
+.fbs-orders {
+  display: grid;
+  gap: 6px;
+  max-height: 420px;
+  overflow: auto;
+}
+.fbs-order-row {
+  display: grid;
+  grid-template-columns: 1.6fr 0.5fr 1fr 1fr;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: #fafafa;
+  font-size: 12px;
+}
+@media (max-width: 900px) {
+  .fbs-hero,
+  .fbs-grid {
+    display: block;
+  }
+  .fbs-stats {
+    grid-template-columns: repeat(2, minmax(120px, 1fr));
+  }
+  .fbs-panel {
+    margin-bottom: 14px;
+  }
+}
+</style>

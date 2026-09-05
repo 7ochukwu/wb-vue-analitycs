@@ -64,6 +64,7 @@
           <button @click="handleSalesClick">Продажи</button>
           <button @click="handleSeasonalityClick">Сезонность</button>
           <button @click="handleFlowClick">Флоу</button>
+          <button @click="handleFbsClick">FBS ПВЗ</button>
         </div>
       </div>
       <div class="bots-section left-side-widgets">
@@ -82,6 +83,7 @@
                       @drawer-opened="pendingDrawerNmId = null" />
       <SeasonalityReport v-else-if="showSeasonalityReport" />
       <FlowReport v-else-if="showFlowReport" />
+      <WbFbsCabinet v-else-if="showFbsCabinet" />
       <div v-else-if="showCharts" class="prod-charts-wrapper">
         <h2 class="title-charts-container">
           Остатки
@@ -297,6 +299,7 @@ import SalesAnalytics from './components/SalesAnalytics.vue';
 import AnalyticsDrawer from './components/AnalyticsDrawer.vue';
 import SeasonalityReport from './components/SeasonalityReport.vue';
 import FlowReport from './components/FlowReport.vue';
+import WbFbsCabinet from './components/WbFbsCabinet.vue';
 import AuthScreen from './components/AuthScreen.vue';
 import '@vuepic/vue-datepicker/dist/main.css';
 import {subMonths, startOfDay, endOfDay,} from 'date-fns';
@@ -310,6 +313,7 @@ const chartsDrawerOpen = ref(false);
 const chartsDrawerDate = ref('');
 const showSeasonalityReport = ref(false);
 const showFlowReport = ref(false);
+const showFbsCabinet = ref(false);
 const selectedProductId = ref(51); // Изначальное значение ProductID
 const selectedProductIdWarehouses = ref(46);
 const selectedTitle = ref('REZ-black'); // Реактивная переменная для заголовка
@@ -367,6 +371,7 @@ const currentView = computed(() => {
   if (showSeasonalityReport.value) return 'seasonality';
   if (showAnalytics.value) return 'analytics';
   if (showFlowReport.value) return 'flow';
+  if (showFbsCabinet.value) return 'fbs';
   return showCharts.value ? 'product' : 'warehouse';
 });
 const calendarModel = computed({
@@ -505,23 +510,36 @@ const applyViewSelection = (saved) => {
     showSeasonalityReport.value = true;
     showAnalytics.value = false;
     showCharts.value = false;
+    showFbsCabinet.value = false;
   } else if (nextView === 'analytics') {
     showSeasonalityReport.value = false;
     showAnalytics.value = true;
     showCharts.value = false;
+    showFbsCabinet.value = false;
   } else if (nextView === 'flow') {
     showSeasonalityReport.value = false;
     showAnalytics.value = false;
     showCharts.value = false;
     showFlowReport.value = true;
+    showFbsCabinet.value = false;
+  } else if (nextView === 'fbs') {
+    showSeasonalityReport.value = false;
+    showAnalytics.value = false;
+    showCharts.value = false;
+    showFlowReport.value = false;
+    showFbsCabinet.value = true;
   } else if (nextView === 'warehouse') {
     showSeasonalityReport.value = false;
     showAnalytics.value = false;
     showCharts.value = false;
+    showFlowReport.value = false;
+    showFbsCabinet.value = false;
   } else {
     showSeasonalityReport.value = false;
     showAnalytics.value = false;
     showCharts.value = true;
+    showFlowReport.value = false;
+    showFbsCabinet.value = false;
   }
 
   if (saved.warehouseId !== undefined && saved.warehouseId !== null) {
@@ -828,6 +846,7 @@ const handleProductClick = (productId, productName) => {
   showAnalytics.value = false;
   showSeasonalityReport.value = false;
   showFlowReport.value = false;
+  showFbsCabinet.value = false;
 };
 
 const toggleWarehouse = (productId, productName) => {
@@ -839,6 +858,7 @@ const toggleWarehouse = (productId, productName) => {
   showAnalytics.value = false;
   showSeasonalityReport.value = false;
   showFlowReport.value = false;
+  showFbsCabinet.value = false;
 };
 
 const handleSalesClick = () => {
@@ -846,6 +866,7 @@ const handleSalesClick = () => {
   showCharts.value = false;
   showSeasonalityReport.value = false;
   showFlowReport.value = false;
+  showFbsCabinet.value = false;
 };
 
 const chartsDrawerRow = computed(() => {
@@ -872,10 +893,20 @@ const handleSeasonalityClick = () => {
   showAnalytics.value = false;
   showCharts.value = false;
   showFlowReport.value = false;
+  showFbsCabinet.value = false;
 };
 
 const handleFlowClick = () => {
   showFlowReport.value = true;
+  showAnalytics.value = false;
+  showCharts.value = false;
+  showSeasonalityReport.value = false;
+  showFbsCabinet.value = false;
+};
+
+const handleFbsClick = () => {
+  showFbsCabinet.value = true;
+  showFlowReport.value = false;
   showAnalytics.value = false;
   showCharts.value = false;
   showSeasonalityReport.value = false;
@@ -977,5 +1008,5 @@ ensureDefaultSalesDateRange();
 
 watch([selectedProductId, selectedTitle, chartStartDate, chartEndDate, aggregationMode, seasonalityHorizon], saveSelection);
 watch([salesStartDate, salesEndDate], saveAnalyticsSelection);
-watch([showCharts, showAnalytics, showSeasonalityReport, showFlowReport, selectedProductIdWarehouses, selectedWarehouseTitle], saveViewSelection);
+watch([showCharts, showAnalytics, showSeasonalityReport, showFlowReport, showFbsCabinet, selectedProductIdWarehouses, selectedWarehouseTitle], saveViewSelection);
 </script>
