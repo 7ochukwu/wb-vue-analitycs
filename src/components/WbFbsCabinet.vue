@@ -617,6 +617,14 @@ onMounted(loadDashboard);
           <span class="fbs-supply-title">{{ supply.wb_supply_id || supply.name }}</span>
           <span>{{ statusLabels[supply.local_status] || supply.local_status }}</span>
           <span>{{ supply.orders_count }} заказов · {{ supply.stickers_count }} стикеров · {{ supply.trbx_count }} коробов</span>
+          <span v-if="supply.wb_status?.title" class="fbs-supply-check" :class="`fbs-supply-check--${supply.wb_status.level || 'idle'}`">
+            {{ supply.wb_status.title }}
+          </span>
+          <span v-if="supply.wb_status?.message" class="fbs-supply-message">{{ supply.wb_status.message }}</span>
+          <span v-if="supply.wb_status?.checked_at" class="fbs-supply-checked">
+            Проверено: {{ formatMoscowDateTime(supply.wb_status.checked_at) }} МСК
+          </span>
+          <span v-else class="fbs-supply-checked">WB ещё не проверяли</span>
           <span v-if="supply.last_error" class="fbs-card-error">{{ supply.last_error }}</span>
         </button>
       </section>
@@ -869,6 +877,39 @@ button:disabled {
 .fbs-card-error {
   margin-top: 4px;
   color: #a11812 !important;
+}
+.fbs-supply-check {
+  display: inline-flex !important;
+  width: fit-content;
+  margin-top: 8px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  color: #20303d !important;
+  font-weight: 700;
+}
+.fbs-supply-check--ok {
+  background: #d9f5e5;
+  color: #145534 !important;
+}
+.fbs-supply-check--warning {
+  background: #fff0be;
+  color: #765000 !important;
+}
+.fbs-supply-check--error {
+  background: #ffd8d4;
+  color: #9d211a !important;
+}
+.fbs-supply-check--info,
+.fbs-supply-check--idle {
+  background: #e1edfb;
+  color: #244a72 !important;
+}
+.fbs-supply-message {
+  margin-top: 5px;
+}
+.fbs-supply-checked {
+  margin-top: 3px;
+  color: #7a8793 !important;
 }
 .fbs-detail-head {
   display: flex;
