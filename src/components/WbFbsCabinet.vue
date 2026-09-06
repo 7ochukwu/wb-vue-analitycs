@@ -417,6 +417,43 @@ const separatorToTspl = (group, mode) => {
   ].join('\r\n'));
 };
 
+const groupInfoLines = (group) => {
+  const article = tsplQuoted(group?.article || 'NO-ARTICLE');
+  const size = tsplQuoted(group?.size || '-');
+  const barcode = tsplQuoted(group?.barcode || '-');
+  const quantity = Number(group?.items?.length || 0);
+
+  return [
+    `ART ${article}`,
+    `SIZE ${size} / QTY ${quantity}`,
+    `BC ${barcode}`,
+  ];
+};
+
+const transitionSeparatorToTspl = (previousGroup, nextGroup) => {
+  const previousLines = groupInfoLines(previousGroup);
+  const nextLines = groupInfoLines(nextGroup);
+
+  return encodeAscii([
+    'SIZE 40 mm,30 mm',
+    'GAP 2 mm,0 mm',
+    'DIRECTION 1',
+    'CLS',
+    'BOX 0,0,319,239,2',
+    'TEXT 14,12,"2",0,1,1,"END GROUP"',
+    `TEXT 14,38,"1",0,1,1,"${previousLines[0]}"`,
+    `TEXT 14,58,"1",0,1,1,"${previousLines[1]}"`,
+    `TEXT 14,78,"1",0,1,1,"${previousLines[2]}"`,
+    'BAR 12,116,296,2',
+    'TEXT 14,134,"2",0,1,1,"START GROUP"',
+    `TEXT 14,160,"1",0,1,1,"${nextLines[0]}"`,
+    `TEXT 14,180,"1",0,1,1,"${nextLines[1]}"`,
+    `TEXT 14,200,"1",0,1,1,"${nextLines[2]}"`,
+    'PRINT 1,1',
+    '',
+  ].join('\r\n'));
+};
+
 const buildStickerGroups = (stickers) => {
   const ordersById = new Map((selectedSupply.value?.orders ?? [])
     .map(order => [Number(order?.wb_order_id), order]));
@@ -441,16 +478,20 @@ const buildTsplBatch = async (stickers, { grouped = true } = {}) => {
   const bytes = [];
   const groups = grouped ? buildStickerGroups(stickers) : [{ items: stickers, stickers }];
 
-  for (const group of groups) {
+  for (const [index, group] of groups.entries()) {
     if (grouped) {
-      appendBytes(bytes, separatorToTspl(group, 'start'));
+      if (index === 0) {
+        appendBytes(bytes, separatorToTspl(group, 'start'));
+      } else {
+        appendBytes(bytes, transitionSeparatorToTspl(groups[index - 1], group));
+      }
     }
 
     for (const sticker of group.stickers) {
       appendBytes(bytes, await stickerToTspl(sticker));
     }
 
-    if (grouped) {
+    if (grouped && index === groups.length - 1) {
       appendBytes(bytes, separatorToTspl(group, 'end'));
     }
   }
@@ -772,7 +813,7 @@ onMounted(() => {
 
           <div v-if="groupedOrders.length > 0" class="fbs-groups">
             <h3>Порядок прямой печати</h3>
-            <p>Перед каждой группой и после неё печатается отдельный служебный разделитель.</p>
+            <p>Между группами печатается один общий разделитель: сверху конец предыдущей группы, снизу начало следующей.</p>
             <div v-for="group in groupedOrders" :key="group.key" class="fbs-group-row">
               <span>{{ group.title }}</span>
               <strong>{{ group.items.length }} шт.</strong>
