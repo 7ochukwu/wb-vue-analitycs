@@ -801,8 +801,8 @@ const productBarcodeLabelCanvas = async () => {
 
   const captionLines = productBarcodeTextLines.value.slice(0, 8);
   if (captionLines.length > 0) {
-    const textTop = 118;
-    const maxTextHeight = 84;
+    const textTop = 115;
+    const maxTextHeight = 78;
     let fontSize = Math.min(productBarcodeFontSizePx.value, Math.floor(maxTextHeight / captionLines.length / 1.16));
     fontSize = Math.max(8, fontSize);
     context.fillStyle = '#000000';
@@ -815,15 +815,14 @@ const productBarcodeLabelCanvas = async () => {
     } while (fontSize > 8);
 
     const lineHeight = Math.round(fontSize * 1.16);
-    const textBlockHeight = captionLines.length * lineHeight;
-    const firstLineY = textTop + ((maxTextHeight - textBlockHeight) / 2) + (lineHeight / 2);
+    const firstLineY = textTop + (lineHeight / 2);
     captionLines.forEach((line, index) => {
       context.fillText(line, 160, firstLineY + (index * lineHeight));
     });
   }
 
   const logoImage = await loadImage(productBarcodeLogoUrl);
-  context.drawImage(logoImage, 124, 207, 72, 30);
+  context.drawImage(logoImage, 117, 198, 86, 36);
 
   return canvas;
 };
@@ -898,7 +897,7 @@ const printProductBarcodeWindow = () => {
     }
     const copies = Math.max(1, Math.min(999, Number(productBarcodeCopies.value || 1)));
     const body = Array.from({ length: copies }, () => productBarcodeLabelHtml(selectedProductBarcode.value)).join('');
-    openPrintWindow('Товарные ШК', body, '@page{size:40mm 30mm;margin:0}body{margin:0}.product-label{width:40mm;height:30mm;page-break-after:always;box-sizing:border-box;padding:1.2mm 2mm 0.6mm;display:flex;flex-direction:column;justify-content:flex-start;align-items:center;overflow:hidden}.barcode{width:36mm;height:14mm}.barcode svg{width:36mm;height:14mm;display:block}.caption{width:36mm;max-height:10mm;margin-top:0.4mm;color:#000;font-family:Arial,sans-serif;font-weight:800;line-height:1.06;text-align:center;white-space:pre-line;overflow:hidden}.label-logo{display:block;width:9mm;max-height:3.8mm;margin-top:auto;object-fit:contain}');
+    openPrintWindow('Товарные ШК', body, '@page{size:40mm 30mm;margin:0}body{margin:0}.product-label{width:40mm;height:30mm;page-break-after:always;box-sizing:border-box;padding:1.2mm 2mm 1.2mm;display:flex;flex-direction:column;justify-content:flex-start;align-items:center;overflow:hidden}.barcode{width:36mm;height:14mm}.barcode svg{width:36mm;height:14mm;display:block}.caption{width:36mm;max-height:9.2mm;margin-top:0.2mm;color:#000;font-family:Arial,sans-serif;font-weight:800;line-height:1.06;text-align:center;white-space:pre-line;overflow:hidden}.label-logo{display:block;width:10.8mm;max-height:4.6mm;margin-top:auto;margin-bottom:0.4mm;object-fit:contain}');
   } catch (error) {
     errorMessage.value = getErrorText(error);
   } finally {
@@ -1628,7 +1627,7 @@ onMounted(() => {
   align-items: center;
   justify-content: flex-start;
   box-sizing: border-box;
-  padding: 8px 12px 5px;
+  padding: 8px 12px 7px;
   border: 1px solid #e1e6ea;
   background: #ffffff;
   overflow: hidden;
@@ -1644,8 +1643,8 @@ onMounted(() => {
 }
 .fbs-product-label-text {
   width: 100%;
-  max-height: 63px;
-  margin-top: 3px;
+  max-height: 59px;
+  margin-top: 2px;
   color: #000000;
   font-family: Arial, sans-serif;
   font-weight: 800;
@@ -1656,9 +1655,10 @@ onMounted(() => {
 }
 .fbs-product-label-logo {
   display: block;
-  width: 54px;
-  max-height: 23px;
+  width: 65px;
+  max-height: 28px;
   margin-top: auto;
+  margin-bottom: 2px;
   object-fit: contain;
 }
 .fbs-product-barcode-actions {
