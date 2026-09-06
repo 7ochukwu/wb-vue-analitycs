@@ -839,6 +839,14 @@ onMounted(() => {
             </template>
           </div>
 
+          <div class="fbs-print-actions">
+            <button type="button" :disabled="Boolean(actionLoading)" @click="printPickList">Лист подбора</button>
+            <button type="button" :disabled="Boolean(actionLoading) || directPrintLoading" @click="printOrderStickersDirect">
+              {{ directPrintLoading ? 'Печатаем...' : 'FBS-стикеры на Xprinter по группам' }}
+            </button>
+            <button type="button" :disabled="Boolean(actionLoading)" @click="printOrderStickers">FBS-стикеры через окно</button>
+          </div>
+
           <div v-if="groupedOrders.length > 0" class="fbs-groups">
             <h3>Порядок прямой печати</h3>
             <p>Между группами печатается один общий разделитель: сверху конец предыдущей группы, снизу начало следующей.</p>
@@ -862,6 +870,25 @@ onMounted(() => {
             <button class="fbs-primary" type="button" :disabled="prepareShipmentDisabled" @click="prepareShipment">
               {{ actionLoading === 'prepare' ? 'Готовим...' : 'Подготовить короба' }}
             </button>
+            <div class="fbs-box-print-actions">
+              <button
+                type="button"
+                :disabled="qrPrintDisabled"
+                :title="qrPrintBlockedReason || null"
+                @click="printTrbxStickersDirect40x30"
+              >
+                {{ trbxDirectPrintLoading ? 'Печатаем QR...' : 'QR коробов на Xprinter 40×30' }}
+              </button>
+              <button
+                type="button"
+                :disabled="Boolean(actionLoading) || Boolean(qrPrintBlockedReason)"
+                :title="qrPrintBlockedReason || null"
+                @click="printTrbxStickers"
+              >
+                QR коробов через окно 58×40
+              </button>
+              <p v-if="qrPrintBlockedReason" class="fbs-print-hint">{{ qrPrintBlockedReason }}</p>
+            </div>
           </div>
 
           <div class="fbs-orders">
@@ -871,31 +898,6 @@ onMounted(() => {
               <span>{{ order.wb_order_id }}</span>
               <span>{{ orderStatusLabels[order.local_status] || order.local_status }}</span>
             </div>
-          </div>
-
-          <div class="fbs-print-actions">
-            <button type="button" :disabled="Boolean(actionLoading)" @click="printPickList">Лист подбора</button>
-            <button type="button" :disabled="Boolean(actionLoading) || directPrintLoading" @click="printOrderStickersDirect">
-              {{ directPrintLoading ? 'Печатаем...' : 'FBS-стикеры на Xprinter по группам' }}
-            </button>
-            <button type="button" :disabled="Boolean(actionLoading)" @click="printOrderStickers">FBS-стикеры через окно</button>
-            <button
-              type="button"
-              :disabled="qrPrintDisabled"
-              :title="qrPrintBlockedReason || null"
-              @click="printTrbxStickersDirect40x30"
-            >
-              {{ trbxDirectPrintLoading ? 'Печатаем QR...' : 'QR коробов на Xprinter 40×30' }}
-            </button>
-            <button
-              type="button"
-              :disabled="Boolean(actionLoading) || Boolean(qrPrintBlockedReason)"
-              :title="qrPrintBlockedReason || null"
-              @click="printTrbxStickers"
-            >
-              QR коробов через окно 58×40
-            </button>
-            <p v-if="qrPrintBlockedReason" class="fbs-print-hint">{{ qrPrintBlockedReason }}</p>
           </div>
         </template>
       </section>
@@ -1025,16 +1027,18 @@ onMounted(() => {
   font-size: 30px;
 }
 .fbs-actions,
-.fbs-print-actions {
+.fbs-print-actions,
+.fbs-box-print-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
   margin-bottom: 16px;
 }
-.fbs-print-actions {
-  margin-top: 16px;
+.fbs-box-print-actions {
+  margin-top: 4px;
+  margin-bottom: 0;
   padding-top: 14px;
-  border-top: 1px solid #edf1f4;
+  border-top: 1px solid #dfe8df;
 }
 .fbs-print-hint {
   width: 100%;
@@ -1044,6 +1048,7 @@ onMounted(() => {
 }
 .fbs-actions button,
 .fbs-print-actions button,
+.fbs-box-print-actions button,
 .fbs-secondary,
 .fbs-primary {
   border: 1px solid #ccd6dd;
