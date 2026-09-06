@@ -21,6 +21,31 @@ const counters = computed(() => dashboard.value?.orders ?? {});
 const selectedSupplyId = computed(() => selectedSupply.value?.id ?? null);
 const maxBoxCount = computed(() => Math.max(1, Math.floor(Number(selectedSupply.value?.orders_count || 1) / 2)));
 const groupedOrders = computed(() => groupOrdersByProduct(selectedSupply.value?.orders ?? []));
+const normalizedBoxCount = computed(() => Number(boxCount.value || 0));
+const hasValidBoxCount = computed(() => Number.isInteger(normalizedBoxCount.value)
+  && normalizedBoxCount.value >= 1
+  && normalizedBoxCount.value <= maxBoxCount.value);
+const preparedTrbxStickerCount = computed(() => (selectedSupply.value?.trbxes ?? [])
+  .filter(trbx => Boolean(trbx?.has_sticker)).length);
+const qrPrintBlockedReason = computed(() => {
+  if (!hasValidBoxCount.value) {
+    return `Укажите количество коробов от 1 до ${maxBoxCount.value}`;
+  }
+
+  if (preparedTrbxStickerCount.value === 0) {
+    return 'Сначала нажмите "Подготовить короба", чтобы получить QR грузомест';
+  }
+
+  if (preparedTrbxStickerCount.value !== normalizedBoxCount.value) {
+    return 'Нажмите "Подготовить короба" для выбранного количества коробов';
+  }
+
+  return '';
+});
+const prepareShipmentDisabled = computed(() => Boolean(actionLoading.value) || !hasValidBoxCount.value);
+const qrPrintDisabled = computed(() => Boolean(actionLoading.value)
+  || trbxDirectPrintLoading.value
+  || Boolean(qrPrintBlockedReason.value));
 
 const statusLabels = {
   draft: 'Черновик',
@@ -217,6 +242,11 @@ const formSupply = async () => {
 
 const prepareShipment = async () => {
   if (!selectedSupplyId.value) return;
+  if (!hasValidBoxCount.value) {
+    errorMessage.value = `Укажите количество коробов от 1 до ${maxBoxCount.value}`;
+    return;
+  }
+
   const message = sendToDelivery.value
     ? 'Будут созданы/обновлены грузоместа, получены QR и поставка будет передана в доставку WB. Продолжить?'
     : 'Будут созданы/обновлены грузоместа и получены QR. Поставка не будет закрыта в доставку. Продолжить?';
@@ -230,7 +260,7 @@ const prepareShipment = async () => {
   try {
     await csrf();
     const response = await api.post(`/api/fbs/supplies/${selectedSupplyId.value}/prepare-shipment`, {
-      box_count: Math.min(maxBoxCount.value, Math.max(1, Number(boxCount.value) || 1)),
+      box_count: normalizedBoxCount.value,
       sticker_type: 'png',
       deliver: Boolean(sendToDelivery.value),
     });
@@ -534,6 +564,11 @@ const printOrderStickersDirect = async () => {
 
 const printTrbxStickersDirect40x30 = async () => {
   if (!selectedSupplyId.value) return;
+  if (qrPrintBlockedReason.value) {
+    errorMessage.value = qrPrintBlockedReason.value;
+    return;
+  }
+
   if (!await ensurePrintService()) return;
 
   trbxDirectPrintLoading.value = true;
@@ -634,6 +669,11 @@ const printOrderStickers = async () => {
 
 const printTrbxStickers = async () => {
   if (!selectedSupplyId.value) return;
+  if (qrPrintBlockedReason.value) {
+    errorMessage.value = qrPrintBlockedReason.value;
+    return;
+  }
+
   actionLoading.value = 'trbx-stickers';
   errorMessage.value = '';
   try {
@@ -799,18 +839,6 @@ onMounted(() => {
             </template>
           </div>
 
-          <div class="fbs-print-actions">
-            <button type="button" :disabled="Boolean(actionLoading)" @click="printPickList">Лист подбора</button>
-            <button type="button" :disabled="Boolean(actionLoading) || directPrintLoading" @click="printOrderStickersDirect">
-              {{ directPrintLoading ? 'Печатаем...' : 'FBS-стикеры на Xprinter по группам' }}
-            </button>
-            <button type="button" :disabled="Boolean(actionLoading)" @click="printOrderStickers">FBS-стикеры через окно</button>
-            <button type="button" :disabled="Boolean(actionLoading) || trbxDirectPrintLoading" @click="printTrbxStickersDirect40x30">
-              {{ trbxDirectPrintLoading ? 'Печатаем QR...' : 'QR коробов на Xprinter 40×30' }}
-            </button>
-            <button type="button" :disabled="Boolean(actionLoading)" @click="printTrbxStickers">QR коробов через окно 58×40</button>
-          </div>
-
           <div v-if="groupedOrders.length > 0" class="fbs-groups">
             <h3>Порядок прямой печати</h3>
             <p>Между группами печатается один общий разделитель: сверху конец предыдущей группы, снизу начало следующей.</p>
@@ -831,7 +859,7 @@ onMounted(() => {
               <input v-model="sendToDelivery" type="checkbox">
               <span>Сразу передать поставку в доставку WB</span>
             </label>
-            <button class="fbs-primary" type="button" :disabled="Boolean(actionLoading)" @click="prepareShipment">
+            <button class="fbs-primary" type="button" :disabled="prepareShipmentDisabled" @click="prepareShipment">
               {{ actionLoading === 'prepare' ? 'Готовим...' : 'Подготовить короба' }}
             </button>
           </div>
@@ -843,6 +871,31 @@ onMounted(() => {
               <span>{{ order.wb_order_id }}</span>
               <span>{{ orderStatusLabels[order.local_status] || order.local_status }}</span>
             </div>
+          </div>
+
+          <div class="fbs-print-actions">
+            <button type="button" :disabled="Boolean(actionLoading)" @click="printPickList">Лист подбора</button>
+            <button type="button" :disabled="Boolean(actionLoading) || directPrintLoading" @click="printOrderStickersDirect">
+              {{ directPrintLoading ? 'Печатаем...' : 'FBS-стикеры на Xprinter по группам' }}
+            </button>
+            <button type="button" :disabled="Boolean(actionLoading)" @click="printOrderStickers">FBS-стикеры через окно</button>
+            <button
+              type="button"
+              :disabled="qrPrintDisabled"
+              :title="qrPrintBlockedReason || null"
+              @click="printTrbxStickersDirect40x30"
+            >
+              {{ trbxDirectPrintLoading ? 'Печатаем QR...' : 'QR коробов на Xprinter 40×30' }}
+            </button>
+            <button
+              type="button"
+              :disabled="Boolean(actionLoading) || Boolean(qrPrintBlockedReason)"
+              :title="qrPrintBlockedReason || null"
+              @click="printTrbxStickers"
+            >
+              QR коробов через окно 58×40
+            </button>
+            <p v-if="qrPrintBlockedReason" class="fbs-print-hint">{{ qrPrintBlockedReason }}</p>
           </div>
         </template>
       </section>
@@ -977,6 +1030,17 @@ onMounted(() => {
   flex-wrap: wrap;
   gap: 10px;
   margin-bottom: 16px;
+}
+.fbs-print-actions {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid #edf1f4;
+}
+.fbs-print-hint {
+  width: 100%;
+  margin: 0;
+  color: #8a4d0f;
+  font-size: 12px;
 }
 .fbs-actions button,
 .fbs-print-actions button,
