@@ -15,10 +15,35 @@ const supplyStatus = ref(null);
 const statusLoading = ref(false);
 const printService = ref(null);
 const printServiceLoading = ref(false);
+const productBarcodeTemplates = ref([]);
+const selectedProductBarcodeId = ref(null);
+const productBarcodeDraft = ref({
+  name: '',
+  barcode_value: '',
+  symbology: 'EAN13',
+  text_lines: ['', '', '', ''],
+  copies: 1,
+});
+const productBarcodeLoading = ref(false);
+const productBarcodeSaving = ref(false);
+const productBarcodePrintLoading = ref(false);
 
 const latestSupplies = computed(() => dashboard.value?.latest_supplies ?? []);
 const counters = computed(() => dashboard.value?.orders ?? {});
 const selectedSupplyId = computed(() => selectedSupply.value?.id ?? null);
+const selectedProductBarcode = computed(() => productBarcodeTemplates.value
+  .find(template => Number(template.id) === Number(selectedProductBarcodeId.value)) ?? null);
+const productBarcodeEditorDisabled = computed(() => !selectedProductBarcode.value || productBarcodeLoading.value);
+const productBarcodeInvalidReason = computed(() => {
+  const value = String(productBarcodeDraft.value.barcode_value ?? '').trim();
+  if (!/^\d{13}$/.test(value)) {
+    return 'EAN-13 должен содержать 13 цифр';
+  }
+
+  return isValidEan13(value) ? '' : 'EAN-13 не прошёл проверку контрольной цифры';
+});
+const productBarcodeActionDisabled = computed(() => productBarcodeEditorDisabled.value
+  || Boolean(productBarcodeInvalidReason.value));
 const maxBoxCount = computed(() => Math.max(1, Math.floor(Number(selectedSupply.value?.orders_count || 1) / 2)));
 const groupedOrders = computed(() => groupOrdersByProduct(selectedSupply.value?.orders ?? []));
 const normalizedBoxCount = computed(() => Number(boxCount.value || 0));
@@ -294,6 +319,55 @@ const loadImage = (src) => new Promise((resolve, reject) => {
   image.src = src;
 });
 
+const canvasToTspl = (canvas, {
+  widthMm = 40,
+  heightMm = 30,
+  threshold = 180,
+  invertBitmap = true,
+} = {}) => {
+  const labelWidth = canvas.width;
+  const labelHeight = canvas.height;
+  const context = canvas.getContext('2d', { willReadFrequently: true });
+  if (!context) {
+    throw new Error('Canvas недоступен для подготовки печати');
+  }
+
+  const pixels = context.getImageData(0, 0, labelWidth, labelHeight).data;
+  const widthBytes = Math.ceil(labelWidth / 8);
+  const bitmap = new Uint8Array(widthBytes * labelHeight);
+  if (invertBitmap) {
+    bitmap.fill(0xff);
+  }
+
+  for (let yy = 0; yy < labelHeight; yy += 1) {
+    for (let xx = 0; xx < labelWidth; xx += 1) {
+      const pixelIndex = (yy * labelWidth + xx) * 4;
+      const alpha = pixels[pixelIndex + 3];
+      const luminance = (pixels[pixelIndex] * 0.299) + (pixels[pixelIndex + 1] * 0.587) + (pixels[pixelIndex + 2] * 0.114);
+      if (alpha > 0 && luminance < threshold) {
+        const byteIndex = (yy * widthBytes) + Math.floor(xx / 8);
+        const bitMask = 0x80 >> (xx % 8);
+        if (invertBitmap) {
+          bitmap[byteIndex] &= ~bitMask;
+        } else {
+          bitmap[byteIndex] |= bitMask;
+        }
+      }
+    }
+  }
+
+  const bytes = [];
+  appendBytes(bytes, encodeAscii(`SIZE ${widthMm} mm,${heightMm} mm\r\n`));
+  appendBytes(bytes, encodeAscii('GAP 2 mm,0 mm\r\n'));
+  appendBytes(bytes, encodeAscii('DIRECTION 1\r\n'));
+  appendBytes(bytes, encodeAscii('CLS\r\n'));
+  appendBytes(bytes, encodeAscii(`BITMAP 0,0,${widthBytes},${labelHeight},0,`));
+  appendBytes(bytes, bitmap);
+  appendBytes(bytes, encodeAscii('\r\nPRINT 1,1\r\n'));
+
+  return bytes;
+};
+
 const encodeAscii = (value) => new TextEncoder().encode(value);
 
 const appendBytes = (target, bytes) => {
@@ -381,40 +455,12 @@ const imageToTspl = async (sticker, {
   const y = Math.floor((labelHeight - height) / 2);
   context.drawImage(image, x, y, width, height);
 
-  const pixels = context.getImageData(0, 0, labelWidth, labelHeight).data;
-  const widthBytes = Math.ceil(labelWidth / 8);
-  const bitmap = new Uint8Array(widthBytes * labelHeight);
-  if (invertBitmap) {
-    bitmap.fill(0xff);
-  }
-
-  for (let yy = 0; yy < labelHeight; yy += 1) {
-    for (let xx = 0; xx < labelWidth; xx += 1) {
-      const pixelIndex = (yy * labelWidth + xx) * 4;
-      const alpha = pixels[pixelIndex + 3];
-      const luminance = (pixels[pixelIndex] * 0.299) + (pixels[pixelIndex + 1] * 0.587) + (pixels[pixelIndex + 2] * 0.114);
-      if (alpha > 0 && luminance < threshold) {
-        const byteIndex = (yy * widthBytes) + Math.floor(xx / 8);
-        const bitMask = 0x80 >> (xx % 8);
-        if (invertBitmap) {
-          bitmap[byteIndex] &= ~bitMask;
-        } else {
-          bitmap[byteIndex] |= bitMask;
-        }
-      }
-    }
-  }
-
-  const bytes = [];
-  appendBytes(bytes, encodeAscii(`SIZE ${widthMm} mm,${heightMm} mm\r\n`));
-  appendBytes(bytes, encodeAscii('GAP 2 mm,0 mm\r\n'));
-  appendBytes(bytes, encodeAscii('DIRECTION 1\r\n'));
-  appendBytes(bytes, encodeAscii('CLS\r\n'));
-  appendBytes(bytes, encodeAscii(`BITMAP 0,0,${widthBytes},${labelHeight},0,`));
-  appendBytes(bytes, bitmap);
-  appendBytes(bytes, encodeAscii('\r\nPRINT 1,1\r\n'));
-
-  return bytes;
+  return canvasToTspl(canvas, {
+    widthMm,
+    heightMm,
+    threshold,
+    invertBitmap,
+  });
 };
 
 const stickerToTspl = async (sticker) => imageToTspl(sticker, {
@@ -623,6 +669,258 @@ const openPrintWindow = (title, body, style = '') => {
   setTimeout(() => printWindow.print(), 250);
 };
 
+const ean13LeftOdd = {
+  0: '0001101',
+  1: '0011001',
+  2: '0010011',
+  3: '0111101',
+  4: '0100011',
+  5: '0110001',
+  6: '0101111',
+  7: '0111011',
+  8: '0110111',
+  9: '0001011',
+};
+
+const ean13LeftEven = {
+  0: '0100111',
+  1: '0110011',
+  2: '0011011',
+  3: '0100001',
+  4: '0011101',
+  5: '0111001',
+  6: '0000101',
+  7: '0010001',
+  8: '0001001',
+  9: '0010111',
+};
+
+const ean13Right = {
+  0: '1110010',
+  1: '1100110',
+  2: '1101100',
+  3: '1000010',
+  4: '1011100',
+  5: '1001110',
+  6: '1010000',
+  7: '1000100',
+  8: '1001000',
+  9: '1110100',
+};
+
+const ean13Parity = {
+  0: 'LLLLLL',
+  1: 'LLGLGG',
+  2: 'LLGGLG',
+  3: 'LLGGGL',
+  4: 'LGLLGG',
+  5: 'LGGLLG',
+  6: 'LGGGLL',
+  7: 'LGLGLG',
+  8: 'LGLGGL',
+  9: 'LGGLGL',
+};
+
+function isValidEan13(value) {
+  if (!/^\d{13}$/.test(value)) return false;
+
+  const sum = value
+    .slice(0, 12)
+    .split('')
+    .reduce((total, digit, index) => total + (Number(digit) * (index % 2 === 0 ? 1 : 3)), 0);
+  return ((10 - (sum % 10)) % 10) === Number(value[12]);
+}
+
+const ean13Pattern = (value) => {
+  const code = String(value ?? '').trim();
+  if (!isValidEan13(code)) {
+    return '';
+  }
+
+  const parity = ean13Parity[code[0]];
+  const left = code.slice(1, 7).split('').map((digit, index) => (
+    parity[index] === 'L' ? ean13LeftOdd[digit] : ean13LeftEven[digit]
+  )).join('');
+  const right = code.slice(7).split('').map(digit => ean13Right[digit]).join('');
+
+  return `101${left}01010${right}101`;
+};
+
+const productBarcodeTextLines = () => {
+  const lines = productBarcodeDraft.value.text_lines
+    .map(line => String(line ?? '').trim())
+    .filter(Boolean);
+
+  return lines.length > 0 ? lines.slice(0, 4) : [productBarcodeDraft.value.name || selectedProductBarcode.value?.name || ''];
+};
+
+const productBarcodeSvg = (template) => {
+  const barcode = String(productBarcodeDraft.value.barcode_value || template?.barcode_value || '').trim();
+  const pattern = ean13Pattern(barcode);
+  if (!pattern) {
+    return '<div class="fbs-product-label-invalid">Некорректный EAN-13</div>';
+  }
+
+  const x = 18;
+  const y = 16;
+  const moduleWidth = 3;
+  const normalHeight = 108;
+  const guardHeight = 124;
+  const bars = pattern.split('').map((bit, index) => {
+    if (bit !== '1') return '';
+    const isGuard = index < 3 || (index >= 45 && index < 50) || index >= 92;
+    return `<rect x="${x + (index * moduleWidth)}" y="${y}" width="${moduleWidth}" height="${isGuard ? guardHeight : normalHeight}"/>`;
+  }).join('');
+  const text = productBarcodeTextLines()
+    .map((line, index) => `<text x="160" y="${178 + (index * 17)}" class="product-text">${htmlEscape(line)}</text>`)
+    .join('');
+
+  return `
+    <svg viewBox="0 0 320 240" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${htmlEscape(barcode)}">
+      <rect width="320" height="240" fill="#fff"/>
+      <g fill="#000">${bars}</g>
+      <text x="8" y="148" class="digits">${htmlEscape(barcode[0])}</text>
+      <text x="103" y="148" class="digits">${htmlEscape(barcode.slice(1, 7))}</text>
+      <text x="213" y="148" class="digits">${htmlEscape(barcode.slice(7))}</text>
+      ${text}
+    </svg>
+  `;
+};
+
+const normalizeProductBarcodeDraft = (template) => {
+  const lines = Array.isArray(template?.text_lines) ? template.text_lines : [];
+  productBarcodeDraft.value = {
+    name: template?.name ?? '',
+    barcode_value: template?.barcode_value ?? '',
+    symbology: template?.symbology ?? 'EAN13',
+    text_lines: [0, 1, 2, 3].map(index => lines[index] ?? ''),
+    copies: Math.max(1, Number(template?.copies || 1)),
+  };
+};
+
+const selectProductBarcode = (template) => {
+  selectedProductBarcodeId.value = template?.id ?? null;
+  normalizeProductBarcodeDraft(template);
+};
+
+const loadProductBarcodes = async () => {
+  productBarcodeLoading.value = true;
+  errorMessage.value = '';
+  try {
+    const response = await api.get('/api/fbs/product-barcodes');
+    productBarcodeTemplates.value = response.data?.templates ?? [];
+    const selected = selectedProductBarcode.value ?? productBarcodeTemplates.value[0] ?? null;
+    selectProductBarcode(selected);
+  } catch (error) {
+    errorMessage.value = getErrorText(error);
+  } finally {
+    productBarcodeLoading.value = false;
+  }
+};
+
+const saveProductBarcode = async () => {
+  if (!selectedProductBarcode.value) return;
+
+  productBarcodeSaving.value = true;
+  errorMessage.value = '';
+  try {
+    await csrf();
+    const response = await api.put(`/api/fbs/product-barcodes/${selectedProductBarcode.value.id}`, {
+      name: productBarcodeDraft.value.name,
+      barcode_value: String(productBarcodeDraft.value.barcode_value ?? '').trim(),
+      symbology: productBarcodeDraft.value.symbology || 'EAN13',
+      text_lines: productBarcodeDraft.value.text_lines,
+      copies: Number(productBarcodeDraft.value.copies || 1),
+    });
+    const saved = response.data?.template;
+    productBarcodeTemplates.value = productBarcodeTemplates.value.map(template => (
+      Number(template.id) === Number(saved?.id) ? saved : template
+    ));
+    selectProductBarcode(saved);
+  } catch (error) {
+    errorMessage.value = getErrorText(error);
+  } finally {
+    productBarcodeSaving.value = false;
+  }
+};
+
+const tsplUtf8Quoted = (value, maxLength = 34) => Array.from(String(value ?? '').trim())
+  .slice(0, maxLength)
+  .join('')
+  .replaceAll('\\', '/')
+  .replaceAll('"', "'");
+
+const buildProductBarcodeTspl = () => {
+  if (productBarcodeInvalidReason.value) {
+    throw new Error(productBarcodeInvalidReason.value);
+  }
+
+  const barcode = String(productBarcodeDraft.value.barcode_value ?? '').trim();
+  const copies = Math.max(1, Math.min(999, Number(productBarcodeDraft.value.copies || 1)));
+  const textCommands = productBarcodeTextLines()
+    .slice(0, 4)
+    .map((line, index) => `TEXT 16,${166 + (index * 18)},"2",0,1,1,"${tsplUtf8Quoted(line)}"`);
+
+  return encodeAscii([
+    'SIZE 40 mm,30 mm',
+    'GAP 2 mm,0 mm',
+    'DIRECTION 1',
+    'CODEPAGE UTF-8',
+    'CLS',
+    `BARCODE 20,16,"EAN13",102,1,0,2,4,"${barcode}"`,
+    ...textCommands,
+    `PRINT 1,${copies}`,
+    '',
+  ].join('\r\n'));
+};
+
+const printProductBarcodeDirect = async () => {
+  if (!selectedProductBarcode.value) return;
+  if (!await ensurePrintService()) return;
+
+  productBarcodePrintLoading.value = true;
+  errorMessage.value = '';
+  try {
+    const payload = buildProductBarcodeTspl();
+    const printResponse = await fetch('/api/print/raw?printer=Xprinter_XP_DT426B', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/octet-stream',
+      },
+      body: payload,
+    });
+
+    const result = await printResponse.json().catch(() => ({}));
+    if (!printResponse.ok) {
+      throw new Error(result?.error || 'Локальная печать товарного ШК не выполнена');
+    }
+  } catch (error) {
+    errorMessage.value = getErrorText(error);
+  } finally {
+    productBarcodePrintLoading.value = false;
+  }
+};
+
+const printProductBarcodeWindow = async () => {
+  if (!selectedProductBarcode.value) return;
+
+  productBarcodePrintLoading.value = true;
+  errorMessage.value = '';
+  try {
+    if (productBarcodeInvalidReason.value) {
+      throw new Error(productBarcodeInvalidReason.value);
+    }
+    const copies = Math.max(1, Math.min(999, Number(productBarcodeDraft.value.copies || 1)));
+    const svg = productBarcodeSvg(selectedProductBarcode.value);
+    const body = Array.from({ length: copies }, () => `<section class="label">${svg}</section>`).join('');
+    openPrintWindow('Товарные ШК', body, '@page{size:40mm 30mm;margin:0}body{margin:0}.label{width:40mm;height:30mm;page-break-after:always;display:flex;align-items:center;justify-content:center;overflow:hidden}.label svg{width:40mm;height:30mm}.digits{font:400 20px Arial,sans-serif}.product-text{font:800 14px Arial,sans-serif;text-anchor:middle;dominant-baseline:middle}');
+  } catch (error) {
+    errorMessage.value = getErrorText(error);
+  } finally {
+    productBarcodePrintLoading.value = false;
+  }
+};
+
 const printPickList = async () => {
   if (!selectedSupplyId.value) return;
   actionLoading.value = 'pick-list';
@@ -690,6 +988,7 @@ const printTrbxStickers = async () => {
 
 onMounted(() => {
   loadDashboard();
+  loadProductBarcodes();
   checkPrintService();
 });
 </script>
@@ -750,6 +1049,86 @@ onMounted(() => {
         {{ actionLoading === 'form' ? 'Формируем...' : 'Сформировать поставку' }}
       </button>
     </div>
+
+    <section class="fbs-panel fbs-product-barcodes">
+      <div class="fbs-product-barcodes-head">
+        <div>
+          <h2>ШК товаров</h2>
+          <p>Хранится EAN-13 и редактируемый текст снизу. На Xprinter печатается native barcode-командой, без растрового ШК.</p>
+        </div>
+        <button type="button" :disabled="productBarcodeLoading" @click="loadProductBarcodes">
+          {{ productBarcodeLoading ? 'Загружаем...' : 'Обновить ШК' }}
+        </button>
+      </div>
+
+      <p v-if="productBarcodeTemplates.length === 0 && !productBarcodeLoading" class="fbs-empty">
+        Шаблонов нет. Импортируйте EAN-13 из исходных файлов командой product-barcodes:import на backend.
+      </p>
+
+      <div v-else class="fbs-product-barcodes-grid">
+        <div class="fbs-product-barcodes-list">
+          <button
+            v-for="template in productBarcodeTemplates"
+            :key="template.id"
+            class="fbs-product-barcode-card"
+            :class="{ 'fbs-product-barcode-card--active': Number(template.id) === Number(selectedProductBarcodeId) }"
+            type="button"
+            @click="selectProductBarcode(template)"
+          >
+            <span>{{ template.name }}</span>
+            <strong>{{ template.barcode_value }}</strong>
+            <small>{{ template.symbology || 'EAN13' }}</small>
+            <small v-if="template.updated_at">Изменён: {{ formatMoscowDateTime(template.updated_at) }} МСК</small>
+          </button>
+        </div>
+
+        <div class="fbs-product-barcode-editor">
+          <label>
+            <span>Название шаблона</span>
+            <input v-model="productBarcodeDraft.name" type="text" :disabled="productBarcodeEditorDisabled">
+          </label>
+
+          <label>
+            <span>EAN-13</span>
+            <input v-model="productBarcodeDraft.barcode_value" type="text" inputmode="numeric" maxlength="13" :disabled="productBarcodeEditorDisabled">
+            <small v-if="productBarcodeInvalidReason" class="fbs-field-error">{{ productBarcodeInvalidReason }}</small>
+          </label>
+
+          <div class="fbs-product-barcode-lines">
+            <label v-for="index in 4" :key="`product-barcode-line-${index}`">
+              <span>Строка {{ index }}</span>
+              <input
+                v-model="productBarcodeDraft.text_lines[index - 1]"
+                type="text"
+                :disabled="productBarcodeEditorDisabled"
+                placeholder="Текст на этикетке"
+              >
+            </label>
+          </div>
+
+          <label class="fbs-product-barcode-copies">
+            <span>Копий</span>
+            <input v-model.number="productBarcodeDraft.copies" type="number" min="1" max="999" :disabled="productBarcodeEditorDisabled">
+          </label>
+
+          <div class="fbs-product-barcode-preview">
+            <div v-if="selectedProductBarcode" class="fbs-product-label" v-html="productBarcodeSvg(selectedProductBarcode)" />
+          </div>
+
+          <div class="fbs-product-barcode-actions">
+            <button class="fbs-primary" type="button" :disabled="productBarcodeActionDisabled || productBarcodeSaving" @click="saveProductBarcode">
+              {{ productBarcodeSaving ? 'Сохраняем...' : 'Сохранить шаблон' }}
+            </button>
+            <button type="button" :disabled="productBarcodeActionDisabled || productBarcodePrintLoading" @click="printProductBarcodeDirect">
+              {{ productBarcodePrintLoading ? 'Печатаем...' : 'Печать на Xprinter' }}
+            </button>
+            <button type="button" :disabled="productBarcodeActionDisabled || productBarcodePrintLoading" @click="printProductBarcodeWindow">
+              Через окно
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
 
     <div class="fbs-grid">
       <section class="fbs-panel">
@@ -1040,6 +1419,152 @@ onMounted(() => {
   padding-top: 14px;
   border-top: 1px solid #dfe8df;
 }
+.fbs-product-barcodes {
+  margin-bottom: 16px;
+}
+.fbs-product-barcodes-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  align-items: flex-start;
+  margin-bottom: 14px;
+}
+.fbs-product-barcodes-head h2 {
+  margin-bottom: 4px;
+}
+.fbs-product-barcodes-head p {
+  margin: 0;
+  color: #52616f;
+  font-size: 12px;
+}
+.fbs-product-barcodes-head button,
+.fbs-product-barcode-actions button {
+  border: 1px solid #ccd6dd;
+  background: #ffffff;
+  color: #20303d;
+  border-radius: 10px;
+  padding: 9px 12px;
+  cursor: pointer;
+  font-weight: 600;
+}
+.fbs-product-barcodes-grid {
+  display: grid;
+  grid-template-columns: minmax(220px, 0.9fr) minmax(300px, 1.1fr);
+  gap: 14px;
+}
+.fbs-product-barcodes-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 10px;
+  max-height: 420px;
+  overflow: auto;
+  padding-right: 2px;
+}
+.fbs-product-barcode-card {
+  display: grid;
+  gap: 6px;
+  padding: 9px;
+  border: 1px solid #d8e0e7;
+  border-radius: 12px;
+  background: #f8fafb;
+  text-align: left;
+  cursor: pointer;
+}
+.fbs-product-barcode-card--active {
+  border-color: #193d2f;
+  background: #eef8f1;
+}
+.fbs-product-barcode-card span {
+  color: #1f2933;
+  font-size: 12px;
+  font-weight: 700;
+}
+.fbs-product-barcode-card strong {
+  color: #111827;
+  font-size: 18px;
+  letter-spacing: 0.04em;
+}
+.fbs-product-barcode-card small {
+  color: #75818d;
+  font-size: 10px;
+}
+.fbs-product-barcode-editor {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 14px;
+  background: #f6f8f6;
+}
+.fbs-product-barcode-editor label {
+  display: grid;
+  gap: 4px;
+  color: #52616f;
+  font-size: 12px;
+}
+.fbs-product-barcode-editor input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border: 1px solid #cad5dd;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #1f2933;
+}
+.fbs-product-barcode-lines {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.fbs-product-barcode-copies input {
+  max-width: 120px;
+}
+.fbs-field-error {
+  color: #a11812;
+  font-size: 11px;
+}
+.fbs-product-barcode-preview {
+  display: flex;
+  justify-content: center;
+  padding: 10px;
+  border-radius: 12px;
+  background: #ffffff;
+  border: 1px dashed #c9d4dc;
+}
+.fbs-product-label {
+  width: 240px;
+  height: 180px;
+  overflow: hidden;
+  border: 1px solid #e1e6ea;
+  background: #ffffff;
+}
+.fbs-product-label :deep(svg) {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.fbs-product-label :deep(.digits) {
+  font: 400 20px Arial, sans-serif;
+}
+.fbs-product-label :deep(.product-text) {
+  font: 800 14px Arial, sans-serif;
+  text-anchor: middle;
+  dominant-baseline: middle;
+}
+.fbs-product-label :deep(.fbs-product-label-invalid) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  color: #a11812;
+  font-size: 13px;
+  font-weight: 700;
+}
+.fbs-product-barcode-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
 .fbs-print-hint {
   width: 100%;
   margin: 0;
@@ -1313,6 +1838,17 @@ button:disabled {
   }
   .fbs-stats {
     grid-template-columns: repeat(2, minmax(120px, 1fr));
+  }
+  .fbs-product-barcodes-head,
+  .fbs-product-barcodes-grid {
+    display: block;
+  }
+  .fbs-product-barcodes-list,
+  .fbs-product-barcode-editor {
+    margin-bottom: 12px;
+  }
+  .fbs-product-barcode-lines {
+    grid-template-columns: 1fr;
   }
   .fbs-panel {
     margin-bottom: 14px;
