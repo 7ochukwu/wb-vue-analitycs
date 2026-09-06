@@ -26,7 +26,7 @@ const sharedTooltipRef = ref(null);
 const lastInventoryValue = ref(0);
 const quantityDiff = ref(0);
 const stocks = ref([]);
-const inTransits = ref([]);
+const fbsStocks = ref([]);
 const agentsData = ref([]);
 const currentAvgBasePrice = ref(null);
 const currentAvgPrice = ref(null);
@@ -54,6 +54,11 @@ const sharedTooltipState = ref({
 });
 const isMainAllChart = computed(() => warehouseId === 'all' && (!label || label === ''));
 const showPriceInfo = computed(() => isMainAllChart.value);
+const displayedStocks = computed(() => [...stocks.value, ...fbsStocks.value]);
+const fbsWarehouseLabels = {
+  'Склад WB РФ': 'FBS РФ',
+  'Склад WB': 'FBS'
+};
 const chartTitle = computed(() => {
   const trimmed = typeof label === 'string' ? label.trim() : '';
   if (!trimmed && isMainAllChart.value) return 'Остатки';
@@ -101,6 +106,27 @@ const averageBy = (items, selector, {allowZero = true} = {}) => {
     count += 1;
   });
   return count ? sum / count : null;
+};
+const getLatestStockEntries = (items) => {
+  const latestEntries = {};
+
+  items.forEach(item => {
+    const warehouseName = String(item?.WarehouseName ?? '').trim();
+    if (!warehouseName) return;
+
+    const currentDate = String(item?.InventoryDate ?? '');
+    const previousDate = latestEntries[warehouseName]?.date;
+    if (previousDate && new Date(currentDate) <= new Date(previousDate)) return;
+
+    latestEntries[warehouseName] = {
+      date: currentDate,
+      warehouse: warehouseName,
+      stock: toNumber(item?.stock ?? item?.Quantity),
+      inTransit: toNumber(item?.inTransit)
+    };
+  });
+
+  return Object.values(latestEntries);
 };
 const ALL_CHART_VISIBILITY_KEY = 'wb-front:all-chart:visibility';
 const PERSISTED_AXES = new Set([
@@ -1287,6 +1313,8 @@ const fetchInventoryData = async () => {
     await renderBarChart(groupedInventoryData, inventoryData, seasonalityByMonthDay);
 
     if (!visibleInventoryData.length) {
+      stocks.value = [];
+      fbsStocks.value = [];
       agentsData.value = [];
       lastInventoryValue.value = 0;
       quantityDiff.value = 0;
@@ -1334,25 +1362,27 @@ const fetchInventoryData = async () => {
   if (warehouseId === 'all') {
     try {
       const homeStocksData = await cachedGet(`/api/inventory?ProductID=${productId}&WarehouseID=home&startDate=${startDate}`);
-      const latestEntries = {};
-      homeStocksData.forEach(item => {
-        if (!latestEntries[item.WarehouseName] || new Date(item.InventoryDate) > new Date(latestEntries[item.WarehouseName].date)) {
-          latestEntries[item.WarehouseName] = {
-            date: item.InventoryDate,
-            warehouse: item.WarehouseName,
-            stock: item.stock,
-            inTransit: item.inTransit
-          };
-        }
-      });
-      if (Object.keys(latestEntries).length > 0) {
-        stocks.value = Object.values(latestEntries);
-        inTransits.value = Object.values(latestEntries);
+      const latestEntries = getLatestStockEntries(homeStocksData);
+      if (latestEntries.length > 0) {
+        stocks.value = latestEntries;
       } else {
         console.warn('Данные о запасах на складах не получены.');
+        stocks.value = [];
       }
     } catch (error) {
       console.error('Ошибка при получении данных о stock и inTransit:', error);
+      stocks.value = [];
+    }
+
+    try {
+      const fbsStocksData = await cachedGet(`/api/inventory?ProductID=${productId}&WarehouseID=fbs&startDate=${startDate}`);
+      fbsStocks.value = getLatestStockEntries(fbsStocksData).map(item => ({
+        ...item,
+        warehouse: fbsWarehouseLabels[item.warehouse] ?? item.warehouse
+      }));
+    } catch (error) {
+      console.error('Ошибка при получении данных об остатках FBS:', error);
+      fbsStocks.value = [];
     }
   }
 };
@@ -1712,10 +1742,10 @@ const renderBarChart = async (inventoryData, buyoutHistoryData = inventoryData, 
         <span v-if="quantityDiff !== 0">{{ quantityDiff }}</span>
       </div>
       <div class="in_row">
-        <p class="home-stocks" v-for="(stock, index) in stocks" :key="stock.warehouse">
+        <p class="home-stocks" v-for="(stock, index) in displayedStocks" :key="`${stock.warehouse}-${index}`">
           {{ stock.warehouse }} {{ stock.stock }}
-          <span>{{ stock.inTransit }}</span>
-          <template v-if="index < stocks.length - 1">
+          <span v-if="stock.inTransit">{{ stock.inTransit }}</span>
+          <template v-if="index < displayedStocks.length - 1">
             <span class="spacer">|</span>
           </template>
         </p>
