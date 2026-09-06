@@ -2,6 +2,7 @@
 import JsBarcode from 'jsbarcode';
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import api from '../api';
+import productBarcodeLogoUrl from '../assets/product-barcode-logo.png';
 
 const props = defineProps({
   products: { type: Array, default: () => [] },
@@ -740,7 +741,7 @@ const renderJsBarcode = (svgElement, product) => {
   JsBarcode(svgElement, productBarcodeValue(product), {
     format: 'EAN13',
     width: 2,
-    height: 86,
+    height: 66,
     margin: 0,
     displayValue: true,
     font: 'Arial',
@@ -766,6 +767,7 @@ const productBarcodeLabelHtml = (product) => {
     <section class="product-label">
       <div class="barcode">${container.innerHTML}</div>
       <div class="caption" style="font-size:${productBarcodeFontSizePx.value}px">${htmlEscape(productBarcodePrintText.value)}</div>
+      <img class="label-logo" src="${productBarcodeLogoUrl}" alt="">
     </section>
   `;
 };
@@ -795,11 +797,12 @@ const productBarcodeLabelCanvas = async () => {
 
   context.fillStyle = '#ffffff';
   context.fillRect(0, 0, 320, 240);
-  context.drawImage(barcodeImage, 18, 18, 284, 138);
+  context.drawImage(barcodeImage, 18, 10, 284, 104);
 
-  const captionLines = productBarcodeTextLines.value.slice(0, 6);
+  const captionLines = productBarcodeTextLines.value.slice(0, 8);
   if (captionLines.length > 0) {
-    const maxTextHeight = 58;
+    const textTop = 118;
+    const maxTextHeight = 84;
     let fontSize = Math.min(productBarcodeFontSizePx.value, Math.floor(maxTextHeight / captionLines.length / 1.16));
     fontSize = Math.max(8, fontSize);
     context.fillStyle = '#000000';
@@ -812,11 +815,15 @@ const productBarcodeLabelCanvas = async () => {
     } while (fontSize > 8);
 
     const lineHeight = Math.round(fontSize * 1.16);
-    const firstLineY = 172 + ((maxTextHeight - ((captionLines.length - 1) * lineHeight)) / 2);
+    const textBlockHeight = captionLines.length * lineHeight;
+    const firstLineY = textTop + ((maxTextHeight - textBlockHeight) / 2) + (lineHeight / 2);
     captionLines.forEach((line, index) => {
       context.fillText(line, 160, firstLineY + (index * lineHeight));
     });
   }
+
+  const logoImage = await loadImage(productBarcodeLogoUrl);
+  context.drawImage(logoImage, 124, 207, 72, 30);
 
   return canvas;
 };
@@ -891,7 +898,7 @@ const printProductBarcodeWindow = () => {
     }
     const copies = Math.max(1, Math.min(999, Number(productBarcodeCopies.value || 1)));
     const body = Array.from({ length: copies }, () => productBarcodeLabelHtml(selectedProductBarcode.value)).join('');
-    openPrintWindow('Товарные ШК', body, '@page{size:40mm 30mm;margin:0}body{margin:0}.product-label{width:40mm;height:30mm;page-break-after:always;box-sizing:border-box;padding:2mm 2mm 1.5mm;display:flex;flex-direction:column;justify-content:flex-start;align-items:center;overflow:hidden}.barcode{width:36mm;height:19mm}.barcode svg{width:36mm;height:19mm;display:block}.caption{width:36mm;max-height:8mm;margin-top:1mm;color:#000;font-family:Arial,sans-serif;font-weight:800;line-height:1.08;text-align:center;white-space:pre-line;overflow:hidden}');
+    openPrintWindow('Товарные ШК', body, '@page{size:40mm 30mm;margin:0}body{margin:0}.product-label{width:40mm;height:30mm;page-break-after:always;box-sizing:border-box;padding:1.2mm 2mm 0.6mm;display:flex;flex-direction:column;justify-content:flex-start;align-items:center;overflow:hidden}.barcode{width:36mm;height:14mm}.barcode svg{width:36mm;height:14mm;display:block}.caption{width:36mm;max-height:10mm;margin-top:0.4mm;color:#000;font-family:Arial,sans-serif;font-weight:800;line-height:1.06;text-align:center;white-space:pre-line;overflow:hidden}.label-logo{display:block;width:9mm;max-height:3.8mm;margin-top:auto;object-fit:contain}');
   } catch (error) {
     errorMessage.value = getErrorText(error);
   } finally {
@@ -1103,6 +1110,7 @@ onMounted(() => {
                 >
                   {{ productBarcodePrintText }}
                 </div>
+                <img class="fbs-product-label-logo" :src="productBarcodeLogoUrl" alt="">
               </section>
               <p v-else class="fbs-empty">Выберите товар слева.</p>
             </div>
@@ -1620,14 +1628,14 @@ onMounted(() => {
   align-items: center;
   justify-content: flex-start;
   box-sizing: border-box;
-  padding: 12px 12px 9px;
+  padding: 8px 12px 5px;
   border: 1px solid #e1e6ea;
   background: #ffffff;
   overflow: hidden;
 }
 .fbs-product-label-barcode {
   width: 216px;
-  height: 114px;
+  height: 84px;
 }
 .fbs-product-label-barcode svg {
   width: 100%;
@@ -1636,14 +1644,22 @@ onMounted(() => {
 }
 .fbs-product-label-text {
   width: 100%;
-  margin-top: 9px;
+  max-height: 63px;
+  margin-top: 3px;
   color: #000000;
   font-family: Arial, sans-serif;
   font-weight: 800;
-  line-height: 1.08;
+  line-height: 1.06;
   text-align: center;
   white-space: pre-line;
   overflow: hidden;
+}
+.fbs-product-label-logo {
+  display: block;
+  width: 54px;
+  max-height: 23px;
+  margin-top: auto;
+  object-fit: contain;
 }
 .fbs-product-barcode-actions {
   display: flex;
