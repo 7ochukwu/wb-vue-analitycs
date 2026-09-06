@@ -26,6 +26,7 @@ const productBarcodeDrawerOpen = ref(false);
 const selectedProductBarcodeId = ref(null);
 const productBarcodeSearch = ref('');
 const productBarcodeTextDraft = ref('');
+const productBarcodeFontSize = ref(14);
 const productBarcodeCopies = ref(1);
 const productBarcodePreviewRef = ref(null);
 const productBarcodeSaving = ref(false);
@@ -697,11 +698,24 @@ function isValidEan13(value) {
 
 const productBarcodeValue = (product) => String(product?.barcode ?? '').trim();
 
-const productBarcodePrintText = computed(() => productBarcodeTextDraft.value.trim());
+const clampProductBarcodeFontSize = value => Math.max(8, Math.min(24, Number(value) || 14));
+
+const productBarcodePrintText = computed(() => String(productBarcodeTextDraft.value ?? '').trim());
+const productBarcodeTextLines = computed(() => {
+  const lines = productBarcodePrintText.value
+    .split(/\r?\n/)
+    .map(line => line.trim())
+    .filter(line => line !== '');
+
+  return lines.length > 0 ? lines : [];
+});
+const productBarcodeFontSizePx = computed(() => clampProductBarcodeFontSize(productBarcodeFontSize.value));
+const productBarcodePreviewFontSizePx = computed(() => Math.max(8, Math.round(productBarcodeFontSizePx.value * 0.75)));
 
 const selectProductBarcode = async (product) => {
   selectedProductBarcodeId.value = product?.ProductID ?? null;
   productBarcodeTextDraft.value = product?.barcode_print_text ?? '';
+  productBarcodeFontSize.value = clampProductBarcodeFontSize(product?.barcode_print_font_size);
   productBarcodeCopies.value = 1;
   await renderProductBarcodePreview();
 };
@@ -751,7 +765,7 @@ const productBarcodeLabelHtml = (product) => {
   return `
     <section class="product-label">
       <div class="barcode">${container.innerHTML}</div>
-      <div class="caption">${htmlEscape(productBarcodePrintText.value)}</div>
+      <div class="caption" style="font-size:${productBarcodeFontSizePx.value}px">${htmlEscape(productBarcodePrintText.value)}</div>
     </section>
   `;
 };
@@ -783,18 +797,25 @@ const productBarcodeLabelCanvas = async () => {
   context.fillRect(0, 0, 320, 240);
   context.drawImage(barcodeImage, 18, 18, 284, 138);
 
-  const caption = productBarcodePrintText.value;
-  if (caption !== '') {
-    let fontSize = 20;
+  const captionLines = productBarcodeTextLines.value.slice(0, 6);
+  if (captionLines.length > 0) {
+    const maxTextHeight = 58;
+    let fontSize = Math.min(productBarcodeFontSizePx.value, Math.floor(maxTextHeight / captionLines.length / 1.16));
+    fontSize = Math.max(8, fontSize);
     context.fillStyle = '#000000';
     context.textAlign = 'center';
     context.textBaseline = 'middle';
     do {
       context.font = `800 ${fontSize}px Arial, sans-serif`;
-      if (context.measureText(caption).width <= 292 || fontSize <= 11) break;
+      if (captionLines.every(line => context.measureText(line).width <= 292) || fontSize <= 8) break;
       fontSize -= 1;
-    } while (fontSize > 11);
-    context.fillText(caption, 160, 190);
+    } while (fontSize > 8);
+
+    const lineHeight = Math.round(fontSize * 1.16);
+    const firstLineY = 172 + ((maxTextHeight - ((captionLines.length - 1) * lineHeight)) / 2);
+    captionLines.forEach((line, index) => {
+      context.fillText(line, 160, firstLineY + (index * lineHeight));
+    });
   }
 
   return canvas;
@@ -809,9 +830,11 @@ const saveProductBarcodeText = async () => {
     await csrf();
     const response = await api.put(`/api/products/${selectedProductBarcode.value.ProductID}/barcode-print-text`, {
       barcode_print_text: productBarcodeTextDraft.value,
+      barcode_print_font_size: productBarcodeFontSizePx.value,
     });
     emit('product-updated', response.data);
     productBarcodeTextDraft.value = response.data?.barcode_print_text ?? '';
+    productBarcodeFontSize.value = clampProductBarcodeFontSize(response.data?.barcode_print_font_size);
   } catch (error) {
     errorMessage.value = getErrorText(error);
   } finally {
@@ -868,7 +891,7 @@ const printProductBarcodeWindow = () => {
     }
     const copies = Math.max(1, Math.min(999, Number(productBarcodeCopies.value || 1)));
     const body = Array.from({ length: copies }, () => productBarcodeLabelHtml(selectedProductBarcode.value)).join('');
-    openPrintWindow('Товарные ШК', body, '@page{size:40mm 30mm;margin:0}body{margin:0}.product-label{width:40mm;height:30mm;page-break-after:always;box-sizing:border-box;padding:2mm 2mm 1.5mm;display:flex;flex-direction:column;justify-content:flex-start;align-items:center;overflow:hidden}.barcode{width:36mm;height:19mm}.barcode svg{width:36mm;height:19mm;display:block}.caption{width:36mm;margin-top:1mm;color:#000;font:800 10px Arial,sans-serif;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}');
+    openPrintWindow('Товарные ШК', body, '@page{size:40mm 30mm;margin:0}body{margin:0}.product-label{width:40mm;height:30mm;page-break-after:always;box-sizing:border-box;padding:2mm 2mm 1.5mm;display:flex;flex-direction:column;justify-content:flex-start;align-items:center;overflow:hidden}.barcode{width:36mm;height:19mm}.barcode svg{width:36mm;height:19mm;display:block}.caption{width:36mm;max-height:8mm;margin-top:1mm;color:#000;font-family:Arial,sans-serif;font-weight:800;line-height:1.08;text-align:center;white-space:pre-line;overflow:hidden}');
   } catch (error) {
     errorMessage.value = getErrorText(error);
   } finally {
@@ -941,7 +964,7 @@ const printTrbxStickers = async () => {
   }
 };
 
-watch([selectedProductBarcode, productBarcodeTextDraft], () => {
+watch([selectedProductBarcode, productBarcodeTextDraft, productBarcodeFontSizePx], () => {
   if (productBarcodeDrawerOpen.value) {
     renderProductBarcodePreview();
   }
@@ -1031,7 +1054,7 @@ onMounted(() => {
         <div class="fbs-product-barcodes-head">
           <div>
             <h2 id="fbs-product-barcode-title">ШК товаров</h2>
-            <p>EAN-13 берётся из карточки товара. В базе сохраняется только дополнительная строка текста.</p>
+            <p>EAN-13 берётся из карточки товара. В базе сохраняются только дополнительный текст и размер шрифта.</p>
           </div>
         </div>
 
@@ -1074,26 +1097,39 @@ onMounted(() => {
                 <div class="fbs-product-label-barcode">
                   <svg ref="productBarcodePreviewRef" />
                 </div>
-                <div class="fbs-product-label-text">{{ productBarcodePrintText }}</div>
+                <div
+                  class="fbs-product-label-text"
+                  :style="{ fontSize: `${productBarcodePreviewFontSizePx}px` }"
+                >
+                  {{ productBarcodePrintText }}
+                </div>
               </section>
               <p v-else class="fbs-empty">Выберите товар слева.</p>
             </div>
 
             <label>
               <span>Дополнительный текст</span>
-              <input
+              <textarea
                 v-model="productBarcodeTextDraft"
-                type="text"
-                maxlength="255"
+                rows="4"
+                maxlength="1000"
                 :disabled="productBarcodeEditorDisabled"
-                placeholder="Например: Носки короткие, 5 пар"
-              >
+                placeholder="Например:&#10;Носки короткие&#10;5 пар"
+              ></textarea>
             </label>
 
-            <label class="fbs-product-barcode-copies">
-              <span>Копий</span>
-              <input v-model.number="productBarcodeCopies" type="number" min="1" max="999" :disabled="productBarcodeEditorDisabled">
-            </label>
+            <div class="fbs-product-barcode-controls">
+              <label class="fbs-product-barcode-font-size">
+                <span>Размер шрифта</span>
+                <input v-model.number="productBarcodeFontSize" type="number" min="8" max="24" step="1" :disabled="productBarcodeEditorDisabled">
+                <small>{{ productBarcodeFontSizePx }} px</small>
+              </label>
+
+              <label class="fbs-product-barcode-copies">
+                <span>Копий</span>
+                <input v-model.number="productBarcodeCopies" type="number" min="1" max="999" :disabled="productBarcodeEditorDisabled">
+              </label>
+            </div>
 
             <div class="fbs-product-barcode-actions">
               <button class="fbs-primary" type="button" :disabled="productBarcodeEditorDisabled || productBarcodeSaving" @click="saveProductBarcodeText">
@@ -1520,7 +1556,8 @@ onMounted(() => {
   color: #52616f;
   font-size: 12px;
 }
-.fbs-product-barcode-editor input {
+.fbs-product-barcode-editor input,
+.fbs-product-barcode-editor textarea {
   width: 100%;
   box-sizing: border-box;
   padding: 8px 10px;
@@ -1528,6 +1565,11 @@ onMounted(() => {
   border-radius: 8px;
   background: #ffffff;
   color: #1f2933;
+}
+.fbs-product-barcode-editor textarea {
+  min-height: 86px;
+  resize: vertical;
+  line-height: 1.35;
 }
 .fbs-product-barcode-selected {
   display: grid;
@@ -1546,8 +1588,17 @@ onMounted(() => {
   color: #52616f;
   font-size: 13px;
 }
+.fbs-product-barcode-controls {
+  display: grid;
+  grid-template-columns: minmax(120px, 1fr) minmax(100px, 0.7fr);
+  gap: 10px;
+}
+.fbs-product-barcode-font-size input,
 .fbs-product-barcode-copies input {
   max-width: 120px;
+}
+.fbs-product-barcode-font-size small {
+  color: #75818d;
 }
 .fbs-field-error {
   color: #a11812;
@@ -1587,11 +1638,12 @@ onMounted(() => {
   width: 100%;
   margin-top: 9px;
   color: #000000;
-  font: 800 15px Arial, sans-serif;
+  font-family: Arial, sans-serif;
+  font-weight: 800;
+  line-height: 1.08;
   text-align: center;
-  white-space: nowrap;
+  white-space: pre-line;
   overflow: hidden;
-  text-overflow: ellipsis;
 }
 .fbs-product-barcode-actions {
   display: flex;
