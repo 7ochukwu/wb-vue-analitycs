@@ -15,6 +15,39 @@ const TRBX_PRINTER_NAME = process.env.TRBX_PRINTER_NAME || 'Xprinter_TRBX_58x40'
 
 const app = express();
 
+const runCommand = (command, args = []) => new Promise(resolve => {
+    const child = spawn(command, args, {
+        stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+
+    child.stdout.on('data', chunk => {
+        stdout += chunk.toString();
+    });
+    child.stderr.on('data', chunk => {
+        stderr += chunk.toString();
+    });
+    child.on('error', error => {
+        resolve({ok: false, stdout, stderr: error.message});
+    });
+    child.on('close', code => {
+        resolve({ok: code === 0, stdout: stdout.trim(), stderr: stderr.trim(), code});
+    });
+});
+
+const getPrinterStatus = async (printer) => {
+    const state = await runCommand('/usr/bin/lpstat', ['-p', printer]);
+    const queue = await runCommand('/usr/bin/lpstat', ['-o', printer]);
+
+    return {
+        name: printer,
+        available: state.ok,
+        state: state.stdout || state.stderr,
+        queue: queue.ok ? queue.stdout : '',
+    };
+};
+
 app.use(express.static(publicPath));
 app.use(express.json());
 app.use('/api/print/raw', express.raw({
@@ -25,11 +58,16 @@ app.use('/api/print/raw', express.raw({
 
 //app.use(cors()); // Разрешить все запросы CORS
 
-app.get('/api/print/status', (req, res) => {
+app.get('/api/print/status', async (req, res) => {
+    const labelPrinter = await getPrinterStatus(LABEL_PRINTER_NAME);
+    const trbxPrinter = await getPrinterStatus(TRBX_PRINTER_NAME);
+
     return res.json({
-        ok: true,
-        labelPrinter: LABEL_PRINTER_NAME,
-        trbxPrinter: TRBX_PRINTER_NAME,
+        ok: labelPrinter.available,
+        printers: {
+            label: labelPrinter,
+            trbx: trbxPrinter,
+        },
     });
 });
 

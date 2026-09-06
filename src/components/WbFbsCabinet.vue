@@ -13,6 +13,8 @@ const directPrintLoading = ref(false);
 const trbxDirectPrintLoading = ref(false);
 const supplyStatus = ref(null);
 const statusLoading = ref(false);
+const printService = ref(null);
+const printServiceLoading = ref(false);
 
 const latestSupplies = computed(() => dashboard.value?.latest_supplies ?? []);
 const counters = computed(() => dashboard.value?.orders ?? {});
@@ -125,6 +127,55 @@ const checkSupplyStatus = async () => {
   } finally {
     statusLoading.value = false;
   }
+};
+
+const checkPrintService = async () => {
+  printServiceLoading.value = true;
+  try {
+    const response = await fetch('/api/print/status', {
+      cache: 'no-store',
+    });
+    const data = await response.json().catch(() => ({}));
+    const labelPrinter = data?.printers?.label;
+
+    if (!response.ok || !data?.ok || !labelPrinter?.available) {
+      printService.value = {
+        level: 'error',
+        title: 'Печать недоступна',
+        message: labelPrinter?.state || data?.error || 'Print-service отвечает, но очередь Xprinter недоступна.',
+      };
+
+      return false;
+    }
+
+    printService.value = {
+      level: 'ok',
+      title: 'Печать доступна',
+      message: `${labelPrinter.name}: ${labelPrinter.state || 'очередь готова'}`,
+    };
+
+    return true;
+  } catch (error) {
+    printService.value = {
+      level: 'error',
+      title: 'Print-service выключен',
+      message: 'Локальный сервис не отвечает на порту 3000. На Mac он должен запускаться через автозапуск.',
+    };
+
+    return false;
+  } finally {
+    printServiceLoading.value = false;
+  }
+};
+
+const ensurePrintService = async () => {
+  if (await checkPrintService()) {
+    return true;
+  }
+
+  errorMessage.value = printService.value?.message || 'Печать недоступна';
+
+  return false;
 };
 
 const syncOrders = async () => {
@@ -409,6 +460,7 @@ const buildTsplBatch = async (stickers, { grouped = true } = {}) => {
 
 const printOrderStickersDirect = async () => {
   if (!selectedSupplyId.value) return;
+  if (!await ensurePrintService()) return;
 
   directPrintLoading.value = true;
   errorMessage.value = '';
@@ -441,6 +493,7 @@ const printOrderStickersDirect = async () => {
 
 const printTrbxStickersDirect40x30 = async () => {
   if (!selectedSupplyId.value) return;
+  if (!await ensurePrintService()) return;
 
   trbxDirectPrintLoading.value = true;
   errorMessage.value = '';
@@ -554,7 +607,10 @@ const printTrbxStickers = async () => {
   }
 };
 
-onMounted(loadDashboard);
+onMounted(() => {
+  loadDashboard();
+  checkPrintService();
+});
 </script>
 
 <template>
@@ -574,6 +630,17 @@ onMounted(loadDashboard);
       Не настроен WB Marketplace token. Добавьте WB_MARKETPLACE_TOKEN на backend.
     </p>
     <p v-if="errorMessage" class="fbs-alert fbs-alert--error">{{ errorMessage }}</p>
+
+    <div class="fbs-print-status" :class="`fbs-print-status--${printService?.level || 'idle'}`">
+      <div>
+        <span>Печать Xprinter</span>
+        <strong>{{ printService?.title || 'Не проверяли' }}</strong>
+        <p>{{ printService?.message || 'Проверяет локальный print-service и очередь Xprinter.' }}</p>
+      </div>
+      <button type="button" :disabled="printServiceLoading" @click="checkPrintService">
+        {{ printServiceLoading ? 'Проверяем...' : 'Проверить печать' }}
+      </button>
+    </div>
 
     <div class="fbs-stats">
       <article>
@@ -786,6 +853,58 @@ onMounted(loadDashboard);
 .fbs-alert--error {
   background: #ffe8e6;
   color: #a11812;
+}
+.fbs-print-status {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: flex-start;
+  margin-bottom: 14px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid #dce5ec;
+  background: #f7fafc;
+}
+.fbs-print-status--ok {
+  border-color: #9bd0b7;
+  background: #eefaf4;
+}
+.fbs-print-status--error {
+  border-color: #ef9d96;
+  background: #fff0ef;
+}
+.fbs-print-status--idle {
+  border-color: #bfd2e8;
+  background: #f1f7ff;
+}
+.fbs-print-status span {
+  display: block;
+  color: #667583;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.fbs-print-status strong {
+  display: block;
+  margin-top: 3px;
+  color: #1f2933;
+  font-size: 16px;
+}
+.fbs-print-status p {
+  margin: 5px 0 0;
+  color: #52616f;
+  font-size: 12px;
+}
+.fbs-print-status button {
+  flex: 0 0 auto;
+  border: 1px solid #ccd6dd;
+  background: #ffffff;
+  color: #20303d;
+  border-radius: 10px;
+  padding: 8px 12px;
+  cursor: pointer;
+  font-weight: 600;
 }
 .fbs-stats {
   display: grid;
