@@ -83,7 +83,11 @@
                       @drawer-opened="pendingDrawerNmId = null" />
       <SeasonalityReport v-else-if="showSeasonalityReport" />
       <FlowReport v-else-if="showFlowReport" />
-      <WbFbsCabinet v-else-if="showFbsCabinet" />
+      <WbFbsCabinet
+        v-else-if="showFbsCabinet"
+        :products="products"
+        @product-updated="handleProductUpdated"
+      />
       <div v-else-if="showCharts" class="prod-charts-wrapper">
         <h2 class="title-charts-container">
           Остатки
@@ -564,6 +568,16 @@ const loadProducts = async () => {
   } catch (error) {
     console.error('Ошибка при получении данных о продуктах:', error);
   }
+};
+
+const handleProductUpdated = (updatedProduct) => {
+  if (!updatedProduct?.ProductID) return;
+
+  products.value = products.value.map(product => (
+    Number(product.ProductID) === Number(updatedProduct.ProductID)
+      ? {...product, ...updatedProduct}
+      : product
+  ));
 };
 
 const normalizeWarehouseNames = (values) => {
