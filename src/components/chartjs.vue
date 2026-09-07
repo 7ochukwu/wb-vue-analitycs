@@ -26,7 +26,6 @@ const sharedTooltipRef = ref(null);
 const lastInventoryValue = ref(0);
 const quantityDiff = ref(0);
 const stocks = ref([]);
-const fbsStocks = ref([]);
 const agentsData = ref([]);
 const currentAvgBasePrice = ref(null);
 const currentAvgPrice = ref(null);
@@ -54,11 +53,6 @@ const sharedTooltipState = ref({
 });
 const isMainAllChart = computed(() => warehouseId === 'all' && (!label || label === ''));
 const showPriceInfo = computed(() => isMainAllChart.value);
-const displayedStocks = computed(() => [...stocks.value, ...fbsStocks.value]);
-const fbsWarehouseLabels = {
-  'Склад WB РФ': 'FBS РФ',
-  'Склад WB': 'FBS'
-};
 const chartTitle = computed(() => {
   const trimmed = typeof label === 'string' ? label.trim() : '';
   if (!trimmed && isMainAllChart.value) return 'Остатки';
@@ -1314,7 +1308,6 @@ const fetchInventoryData = async () => {
 
     if (!visibleInventoryData.length) {
       stocks.value = [];
-      fbsStocks.value = [];
       agentsData.value = [];
       lastInventoryValue.value = 0;
       quantityDiff.value = 0;
@@ -1372,17 +1365,6 @@ const fetchInventoryData = async () => {
     } catch (error) {
       console.error('Ошибка при получении данных о stock и inTransit:', error);
       stocks.value = [];
-    }
-
-    try {
-      const fbsStocksData = await cachedGet(`/api/inventory?ProductID=${productId}&WarehouseID=fbs&startDate=${startDate}`);
-      fbsStocks.value = getLatestStockEntries(fbsStocksData).map(item => ({
-        ...item,
-        warehouse: fbsWarehouseLabels[item.warehouse] ?? item.warehouse
-      }));
-    } catch (error) {
-      console.error('Ошибка при получении данных об остатках FBS:', error);
-      fbsStocks.value = [];
     }
   }
 };
@@ -1742,10 +1724,10 @@ const renderBarChart = async (inventoryData, buyoutHistoryData = inventoryData, 
         <span v-if="quantityDiff !== 0">{{ quantityDiff }}</span>
       </div>
       <div class="in_row">
-        <p class="home-stocks" v-for="(stock, index) in displayedStocks" :key="`${stock.warehouse}-${index}`">
+        <p class="home-stocks" v-for="(stock, index) in stocks" :key="stock.warehouse">
           {{ stock.warehouse }} {{ stock.stock }}
-          <span v-if="stock.inTransit">{{ stock.inTransit }}</span>
-          <template v-if="index < displayedStocks.length - 1">
+          <span>{{ stock.inTransit }}</span>
+          <template v-if="index < stocks.length - 1">
             <span class="spacer">|</span>
           </template>
         </p>

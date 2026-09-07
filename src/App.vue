@@ -131,6 +131,9 @@
         <chartjs :productId="selectedProductId" :nmId="selectedProductNmId" :warehouseId="'all'" :aggregationMode="aggregationMode"
                  :key="selectedProductId + '-' + chartStartDate + '-' + chartEndDate + '-' + aggregationMode + '-' + seasonalityHorizon"
                  :label="''" :startDate="chartStartDate" :endDate="chartEndDate" :seasonalityHorizon="seasonalityHorizon"/>
+        <chartjs :productId="selectedProductId" :nmId="selectedProductNmId" :warehouseId="'fbs'" :aggregationMode="aggregationMode"
+                 :key="selectedProductId + '-' + chartStartDate + '-' + chartEndDate + '-' + aggregationMode + '-fbs'" :label="'FBS'"
+                 :startDate="chartStartDate" :endDate="chartEndDate"/>
         <chartjs :productId="selectedProductId" :nmId="selectedProductNmId" :warehouseId="'48,45,54,96'" :aggregationMode="aggregationMode"
                  :key="selectedProductId + '-' + chartStartDate + '-' + chartEndDate + '-' + aggregationMode" :label="'Центр'" :startDate="chartStartDate"
                  :endDate="chartEndDate"/>
