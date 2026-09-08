@@ -23,12 +23,17 @@ const statusLoading = ref(false);
 const printService = ref(null);
 const printServiceLoading = ref(false);
 const productBarcodeDrawerOpen = ref(false);
+const activeDetailMode = ref('new-orders');
 
 const latestSupplies = computed(() => dashboard.value?.latest_supplies ?? []);
+const newOrders = computed(() => dashboard.value?.new_orders ?? []);
+const hasNewOrdersPayload = computed(() => Array.isArray(dashboard.value?.new_orders));
 const counters = computed(() => dashboard.value?.orders ?? {});
 const selectedSupplyId = computed(() => selectedSupply.value?.id ?? null);
+const showNewOrdersDetail = computed(() => activeDetailMode.value === 'new-orders');
 const maxBoxCount = computed(() => Math.max(1, Math.floor(Number(selectedSupply.value?.orders_count || 1) / 2)));
 const groupedOrders = computed(() => groupOrdersByProduct(selectedSupply.value?.orders ?? []));
+const groupedNewOrders = computed(() => groupOrdersByProduct(newOrders.value));
 const normalizedBoxCount = computed(() => Number(boxCount.value || 0));
 const hasValidBoxCount = computed(() => Number.isInteger(normalizedBoxCount.value)
   && normalizedBoxCount.value >= 1
@@ -126,6 +131,7 @@ const loadDashboard = async () => {
 };
 
 const openSupply = async (supplyId) => {
+  activeDetailMode.value = 'supply';
   actionLoading.value = `open-${supplyId}`;
   errorMessage.value = '';
   supplyStatus.value = null;
@@ -138,6 +144,12 @@ const openSupply = async (supplyId) => {
   } finally {
     actionLoading.value = '';
   }
+};
+
+const openNewOrders = async () => {
+  activeDetailMode.value = 'new-orders';
+  supplyStatus.value = null;
+  await loadDashboard();
 };
 
 const checkSupplyStatus = async () => {
@@ -765,19 +777,25 @@ onMounted(() => {
     </div>
 
     <div class="fbs-stats">
-      <article>
+      <button
+        class="fbs-stat-card"
+        :class="{ 'fbs-stat-card--active': showNewOrdersDetail }"
+        type="button"
+        :disabled="loading"
+        @click="openNewOrders"
+      >
         <span>Новые</span>
-        <strong>{{ counters.new ?? 0 }}</strong>
-      </article>
-      <article>
+        <strong>{{ loading ? '...' : (counters.new ?? 0) }}</strong>
+      </button>
+      <article class="fbs-stat-card">
         <span>В сборке</span>
         <strong>{{ counters.assembling ?? 0 }}</strong>
       </article>
-      <article>
+      <article class="fbs-stat-card">
         <span>К ПВЗ</span>
         <strong>{{ counters.ready_to_pvz ?? 0 }}</strong>
       </article>
-      <article>
+      <article class="fbs-stat-card">
         <span>Исключены</span>
         <strong>{{ counters.excluded ?? 0 }}</strong>
       </article>
@@ -830,10 +848,49 @@ onMounted(() => {
       </section>
 
       <section class="fbs-panel fbs-panel--detail">
-        <h2>Поставка</h2>
-        <p v-if="!selectedSupply" class="fbs-empty">Откройте поставку из списка.</p>
+        <h2>{{ showNewOrdersDetail ? 'Новые заказы' : 'Поставка' }}</h2>
 
-        <template v-else>
+        <template v-if="showNewOrdersDetail">
+          <p v-if="loading" class="fbs-empty">Загружаем заказанные товары...</p>
+          <p v-else-if="!hasNewOrdersPayload && Number(counters.new || 0) > 0" class="fbs-empty">
+            Сервер вернул {{ counters.new }} новых заказов, но не передал список товаров. Обновите API до версии с полем new_orders в dashboard.
+          </p>
+          <p v-else-if="newOrders.length === 0 && Number(counters.new || 0) > 0" class="fbs-empty">
+            Сервер вернул {{ counters.new }} новых заказов, но список товаров пуст. Проверьте формирование поля new_orders в dashboard.
+          </p>
+          <p v-else-if="newOrders.length === 0" class="fbs-empty">Новых заказов нет.</p>
+
+          <template v-else>
+            <div class="fbs-detail-head">
+              <div>
+                <strong>Заказанные товары</strong>
+                <span>{{ groupedNewOrders.length }} позиций</span>
+              </div>
+              <span>{{ newOrders.length }} заказов</span>
+            </div>
+
+            <div class="fbs-groups">
+              <h3>Товары к сборке</h3>
+              <p>Список формируется из новых FBS-заказов до создания поставки.</p>
+              <div v-for="group in groupedNewOrders" :key="group.key" class="fbs-group-row">
+                <span>{{ group.title }}</span>
+                <strong>{{ group.items.length }} шт.</strong>
+                <small>{{ group.barcode }}</small>
+              </div>
+            </div>
+
+            <div class="fbs-orders">
+              <div v-for="order in newOrders" :key="order.wb_order_id" class="fbs-order-row">
+                <span>{{ order.product_name || order.article || 'без названия' }}</span>
+                <span>{{ order.size || '-' }}</span>
+                <span>{{ order.wb_order_id }}</span>
+                <span>{{ orderStatusLabels[order.local_status] || order.local_status }}</span>
+              </div>
+            </div>
+          </template>
+        </template>
+
+        <template v-else-if="selectedSupply">
           <div class="fbs-detail-head">
             <div>
               <strong>{{ selectedSupply.wb_supply_id || selectedSupply.name }}</strong>
@@ -952,6 +1009,8 @@ onMounted(() => {
             </div>
           </div>
         </template>
+
+        <p v-else class="fbs-empty">Откройте поставку из списка.</p>
       </section>
     </div>
   </section>
@@ -1060,11 +1119,19 @@ onMounted(() => {
   gap: 12px;
   margin-bottom: 14px;
 }
-.fbs-stats article {
+.fbs-stat-card {
   padding: 16px;
   border-radius: 16px;
   background: #ffffff;
   border: 1px solid #dfe5ea;
+  text-align: left;
+}
+.fbs-stats button.fbs-stat-card {
+  cursor: pointer;
+}
+.fbs-stat-card--active {
+  border-color: #193d2f;
+  box-shadow: 0 0 0 2px rgba(25, 61, 47, 0.12);
 }
 .fbs-stats span,
 .fbs-supply-card span,
