@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref } from 'vue';
 import api from '../../api';
 import ProductBarcodeDrawer from './components/ProductBarcodeDrawer.vue';
 
@@ -24,6 +24,8 @@ const printService = ref(null);
 const printServiceLoading = ref(false);
 const productBarcodeDrawerOpen = ref(false);
 const activeDetailMode = ref('new-orders');
+const currentTimestamp = ref(Date.now());
+let elapsedTimer = null;
 
 const latestSupplies = computed(() => dashboard.value?.latest_supplies ?? []);
 const newOrders = computed(() => dashboard.value?.new_orders ?? []);
@@ -105,6 +107,61 @@ const formatMoscowDateTime = (value) => {
     minute: '2-digit',
     second: '2-digit',
   }).format(parsed);
+};
+
+const parseServerDateTime = (value) => {
+  if (!value) return null;
+
+  const rawValue = String(value).trim();
+  if (rawValue === '') return null;
+
+  const normalizedValue = rawValue.includes('T')
+    ? rawValue
+    : rawValue.replace(' ', 'T');
+  const hasTimeZone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(normalizedValue);
+  const parsed = new Date(hasTimeZone ? normalizedValue : `${normalizedValue}Z`);
+
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+};
+
+const newOrderElapsedMinutes = (order) => {
+  const createdAt = parseServerDateTime(order?.wb_created_at);
+  if (!createdAt) return null;
+
+  return Math.max(0, Math.floor((currentTimestamp.value - createdAt.getTime()) / 60000));
+};
+
+const newOrderElapsedText = (order) => {
+  const minutes = newOrderElapsedMinutes(order);
+  if (minutes === null) return 'время неизвестно';
+  if (minutes < 1) return 'только что';
+  if (minutes < 60) return `${minutes} мин назад`;
+
+  const hours = Math.floor(minutes / 60);
+  const remainingMinutes = minutes % 60;
+  if (hours < 24) {
+    return `${hours} ч ${remainingMinutes} мин назад`;
+  }
+
+  const days = Math.floor(hours / 24);
+  const remainingHours = hours % 24;
+
+  return `${days} д ${remainingHours} ч назад`;
+};
+
+const newOrderElapsedLevel = (order) => {
+  const minutes = newOrderElapsedMinutes(order);
+  if (minutes === null) return 'idle';
+  if (minutes >= 24 * 60) return 'danger';
+  if (minutes >= 18 * 60) return 'warning';
+  return 'ok';
+};
+
+const newOrderCreatedAtTitle = (order) => {
+  const createdAt = parseServerDateTime(order?.wb_created_at);
+  if (!createdAt) return 'Время заказа не передано сервером';
+
+  return `Заказ создан: ${formatMoscowDateTime(createdAt.toISOString())} МСК`;
 };
 
 const csrf = async () => {
@@ -744,6 +801,15 @@ const printTrbxStickers = async () => {
 onMounted(() => {
   loadDashboard();
   checkPrintService();
+  elapsedTimer = window.setInterval(() => {
+    currentTimestamp.value = Date.now();
+  }, 60000);
+});
+
+onUnmounted(() => {
+  if (elapsedTimer) {
+    window.clearInterval(elapsedTimer);
+  }
 });
 </script>
 
@@ -880,10 +946,17 @@ onMounted(() => {
             </div>
 
             <div class="fbs-orders">
-              <div v-for="order in newOrders" :key="order.wb_order_id" class="fbs-order-row">
+              <div v-for="order in newOrders" :key="order.wb_order_id" class="fbs-order-row fbs-order-row--new">
                 <span>{{ order.product_name || order.article || 'без названия' }}</span>
                 <span>{{ order.size || '-' }}</span>
                 <span>{{ order.wb_order_id }}</span>
+                <span
+                  class="fbs-order-age"
+                  :class="`fbs-order-age--${newOrderElapsedLevel(order)}`"
+                  :title="newOrderCreatedAtTitle(order)"
+                >
+                  {{ newOrderElapsedText(order) }}
+                </span>
                 <span>{{ orderStatusLabels[order.local_status] || order.local_status }}</span>
               </div>
             </div>
@@ -1420,10 +1493,39 @@ button:disabled {
   display: grid;
   grid-template-columns: 1.6fr 0.5fr 1fr 1fr;
   gap: 8px;
+  align-items: center;
   padding: 8px 10px;
   border-radius: 10px;
   background: #fafafa;
   font-size: 12px;
+}
+.fbs-order-row--new {
+  grid-template-columns: minmax(180px, 1.6fr) 0.45fr 0.9fr auto 0.8fr;
+}
+.fbs-order-age {
+  display: inline-flex;
+  width: fit-content;
+  align-items: center;
+  white-space: nowrap;
+  padding: 4px 8px;
+  border-radius: 999px;
+  font-weight: 700;
+}
+.fbs-order-age--ok {
+  background: #d9f5e5;
+  color: #145534;
+}
+.fbs-order-age--warning {
+  background: #fff0be;
+  color: #765000;
+}
+.fbs-order-age--danger {
+  background: #ffd8d4;
+  color: #9d211a;
+}
+.fbs-order-age--idle {
+  background: #e1edfb;
+  color: #244a72;
 }
 @media (max-width: 900px) {
   .fbs-hero,
@@ -1435,6 +1537,12 @@ button:disabled {
   }
   .fbs-panel {
     margin-bottom: 14px;
+  }
+  .fbs-order-row--new {
+    grid-template-columns: 1fr auto;
+  }
+  .fbs-order-row--new span:first-child {
+    grid-column: 1 / -1;
   }
 }
 </style>
