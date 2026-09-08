@@ -1,8 +1,8 @@
 <script setup>
 import JsBarcode from 'jsbarcode';
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
-import api from '../api';
-import productBarcodeLogoUrl from '../assets/product-barcode-logo.png';
+import api from '../../api';
+import productBarcodeLogoUrl from '../../assets/product-barcode-logo.png';
 
 const props = defineProps({
   products: { type: Array, default: () => [] },

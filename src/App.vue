@@ -83,7 +83,7 @@
                       @drawer-opened="pendingDrawerNmId = null" />
       <SeasonalityReport v-else-if="showSeasonalityReport" />
       <FlowReport v-else-if="showFlowReport" />
-      <WbFbsCabinet
+      <FbsPvzModule
         v-else-if="showFbsCabinet"
         :products="products"
         @product-updated="handleProductUpdated"
@@ -299,14 +299,13 @@
 </template>
 
 <script setup>
-import { ref, onMounted, watch, computed } from 'vue';
+import { ref, onMounted, watch, computed, defineAsyncComponent } from 'vue';
 import VueDatePicker from '@vuepic/vue-datepicker';
 import chartjs from './components/chartjs.vue';
 import SalesAnalytics from './components/SalesAnalytics.vue';
 import AnalyticsDrawer from './components/AnalyticsDrawer.vue';
 import SeasonalityReport from './components/SeasonalityReport.vue';
 import FlowReport from './components/FlowReport.vue';
-import WbFbsCabinet from './components/WbFbsCabinet.vue';
 import AuthScreen from './components/AuthScreen.vue';
 import '@vuepic/vue-datepicker/dist/main.css';
 import {subMonths, startOfDay, endOfDay,} from 'date-fns';
@@ -321,6 +320,7 @@ const chartsDrawerDate = ref('');
 const showSeasonalityReport = ref(false);
 const showFlowReport = ref(false);
 const showFbsCabinet = ref(false);
+const FbsPvzModule = defineAsyncComponent(() => import('./modules/fbs-pvz'));
 const selectedProductId = ref(51); // Изначальное значение ProductID
 const selectedProductIdWarehouses = ref(46);
 const selectedTitle = ref('REZ-black'); // Реактивная переменная для заголовка
