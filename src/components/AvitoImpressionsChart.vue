@@ -64,7 +64,6 @@
         </div>
 
         <div ref="promotionSpendChartShell" class="avito-chart-shell avito-chart-shell--spend">
-          <div class="avito-chart-section-title">Расходы на продвижение и платные показы</div>
           <div ref="promotionSpendChartContainer" class="avito-chart-canvas avito-chart-canvas--spend"></div>
           <div
             class="avito-chart-tooltip"
@@ -864,17 +863,6 @@ onBeforeUnmount(destroyChart);
 .avito-chart-shell--spend {
   min-height: 190px;
   border-top: 1px solid #edf1f7;
-}
-
-.avito-chart-section-title {
-  position: absolute;
-  top: 10px;
-  left: 12px;
-  z-index: 2;
-  color: #526070;
-  font-size: 12px;
-  font-weight: 600;
-  pointer-events: none;
 }
 
 .avito-chart-canvas {
