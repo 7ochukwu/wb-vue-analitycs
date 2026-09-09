@@ -30,26 +30,51 @@
         <span class="avito-chart-summary-label">Расходы</span>
         <strong>{{ formatCurrency(totalSpend) }}</strong>
       </div>
+      <div class="avito-chart-summary-card">
+        <span class="avito-chart-summary-label">Продвижение</span>
+        <strong>{{ formatCurrency(totalPromotionSpend) }}</strong>
+      </div>
     </div>
 
     <div v-if="error" class="avito-chart-state avito-chart-state--error">{{ error }}</div>
     <div v-else-if="!loading && rows.length === 0" class="avito-chart-state">Нет данных за выбранный период</div>
 
     <div v-if="rows.length" class="avito-breakdown-layout">
-      <div ref="chartShell" class="avito-chart-shell">
-        <div ref="chartContainer" class="avito-chart-canvas"></div>
-        <div
-          class="avito-chart-tooltip"
-          :class="{ 'avito-chart-tooltip--visible': tooltipState.visible }"
-          :style="{ left: `${tooltipState.left}px`, top: `${tooltipState.top}px` }"
-        >
-          <div class="avito-chart-tooltip-title">{{ tooltipState.title }}</div>
-          <div v-for="row in tooltipState.rows" :key="row.id" class="avito-chart-tooltip-row">
-            <span class="avito-chart-tooltip-name">
-              <span class="avito-legend-marker" :style="{ backgroundColor: row.color }"></span>
-              {{ row.label }}
-            </span>
-            <span class="avito-chart-tooltip-value">{{ row.value }}</span>
+      <div class="avito-chart-stack">
+        <div ref="chartShell" class="avito-chart-shell">
+          <div ref="chartContainer" class="avito-chart-canvas"></div>
+          <div
+            class="avito-chart-tooltip"
+            :class="{ 'avito-chart-tooltip--visible': tooltipState.visible }"
+            :style="{ left: `${tooltipState.left}px`, top: `${tooltipState.top}px` }"
+          >
+            <div class="avito-chart-tooltip-title">{{ tooltipState.title }}</div>
+            <div v-for="row in tooltipState.rows" :key="row.id" class="avito-chart-tooltip-row">
+              <span class="avito-chart-tooltip-name">
+                <span class="avito-legend-marker" :style="{ backgroundColor: row.color }"></span>
+                {{ row.label }}
+              </span>
+              <span class="avito-chart-tooltip-value">{{ row.value }}</span>
+            </div>
+          </div>
+        </div>
+
+        <div ref="promotionSpendChartShell" class="avito-chart-shell avito-chart-shell--spend">
+          <div class="avito-chart-section-title">Расходы на продвижение</div>
+          <div ref="promotionSpendChartContainer" class="avito-chart-canvas avito-chart-canvas--spend"></div>
+          <div
+            class="avito-chart-tooltip"
+            :class="{ 'avito-chart-tooltip--visible': promotionSpendTooltipState.visible }"
+            :style="{ left: `${promotionSpendTooltipState.left}px`, top: `${promotionSpendTooltipState.top}px` }"
+          >
+            <div class="avito-chart-tooltip-title">{{ promotionSpendTooltipState.title }}</div>
+            <div v-for="row in promotionSpendTooltipState.rows" :key="row.id" class="avito-chart-tooltip-row">
+              <span class="avito-chart-tooltip-name">
+                <span class="avito-legend-marker" :style="{ backgroundColor: row.color }"></span>
+                {{ row.label }}
+              </span>
+              <span class="avito-chart-tooltip-value">{{ row.value }}</span>
+            </div>
           </div>
         </div>
       </div>
@@ -133,8 +158,10 @@ const colors = [
   '#ff7a90',
   '#828282'
 ];
+const PROMOTION_SPEND_COLOR = 'rgba(235, 87, 87, 0.62)';
 
 const rows = ref([]);
+const summaryRows = ref([]);
 const itemTotals = ref([]);
 const loading = ref(false);
 const syncing = ref(false);
@@ -142,7 +169,16 @@ const error = ref('');
 const hiddenItemIds = ref(new Set());
 const chartContainer = ref(null);
 const chartShell = ref(null);
+const promotionSpendChartContainer = ref(null);
+const promotionSpendChartShell = ref(null);
 const tooltipState = ref({
+  visible: false,
+  left: 0,
+  top: 0,
+  title: '',
+  rows: []
+});
+const promotionSpendTooltipState = ref({
   visible: false,
   left: 0,
   top: 0,
@@ -151,15 +187,26 @@ const tooltipState = ref({
 });
 
 let chartInstance = null;
+let promotionSpendChartInstance = null;
 let resizeObserver = null;
+let promotionSpendResizeObserver = null;
 let chartInteractionController = null;
 let chartSeriesMetas = [];
+let promotionSpendSeries = null;
 
 const totalViews = computed(() => itemTotals.value.reduce((sum, item) => sum + toNumber(item.uniqViews), 0));
 const totalContacts = computed(() => itemTotals.value.reduce((sum, item) => sum + toNumber(item.uniqContacts), 0));
 const totalFavorites = computed(() => itemTotals.value.reduce((sum, item) => sum + toNumber(item.uniqFavorites), 0));
 const totalSpend = ref(0);
+const totalPromotionSpend = computed(() => summaryRows.value.reduce((sum, row) => sum + toNumber(row.promotionSpend), 0));
 const chartDates = computed(() => rows.value.map(row => row.date));
+const promotionSpendData = computed(() => {
+  const spendByDate = new Map(summaryRows.value.map(row => [row.date, toNumber(row.promotionSpend)]));
+  return chartDates.value.map(date => ({
+    time: date,
+    value: spendByDate.get(date) ?? 0
+  }));
+});
 
 const toNumber = (value) => {
   const number = Number(value);
@@ -252,12 +299,22 @@ const destroyChart = () => {
     resizeObserver.disconnect();
     resizeObserver = null;
   }
+  if (promotionSpendResizeObserver) {
+    promotionSpendResizeObserver.disconnect();
+    promotionSpendResizeObserver = null;
+  }
   if (chartInstance) {
     chartInstance.remove();
     chartInstance = null;
   }
+  if (promotionSpendChartInstance) {
+    promotionSpendChartInstance.remove();
+    promotionSpendChartInstance = null;
+  }
   chartSeriesMetas = [];
+  promotionSpendSeries = null;
   tooltipState.value.visible = false;
+  promotionSpendTooltipState.value.visible = false;
 };
 
 const getItemViewsByDate = (itemId) => rows.value.map(row => {
@@ -299,8 +356,7 @@ const updateStackedSeriesData = () => {
   });
 };
 
-const updateTooltipPosition = (point) => {
-  const hostEl = chartShell.value;
+const updateTooltipPosition = (state, hostEl, point) => {
   const tooltipEl = hostEl?.querySelector?.('.avito-chart-tooltip');
   if (!hostEl || !tooltipEl || !point) return;
 
@@ -314,8 +370,8 @@ const updateTooltipPosition = (point) => {
   if (top + tooltipRect.height > hostEl.clientHeight) {
     top = point.y - tooltipRect.height - offset;
   }
-  tooltipState.value.left = Math.max(0, Math.min(left, hostEl.clientWidth - tooltipRect.width));
-  tooltipState.value.top = Math.max(0, Math.min(top, hostEl.clientHeight - tooltipRect.height));
+  state.left = Math.max(0, Math.min(left, hostEl.clientWidth - tooltipRect.width));
+  state.top = Math.max(0, Math.min(top, hostEl.clientHeight - tooltipRect.height));
 };
 
 const handleCrosshairMove = (param) => {
@@ -352,7 +408,37 @@ const handleCrosshairMove = (param) => {
     title: formatDate(date),
     rows: rowsForTooltip
   };
-  updateTooltipPosition(param.point);
+  updateTooltipPosition(tooltipState.value, chartShell.value, param.point);
+};
+
+const handlePromotionSpendCrosshairMove = (param) => {
+  if (!param?.time || !param?.point || !promotionSpendChartContainer.value) {
+    promotionSpendTooltipState.value.visible = false;
+    return;
+  }
+
+  const date = toTimeKey(param.time);
+  const spendByDate = new Map(summaryRows.value.map(row => [row.date, toNumber(row.promotionSpend)]));
+  const value = spendByDate.get(date);
+  if (value === undefined) {
+    promotionSpendTooltipState.value.visible = false;
+    return;
+  }
+
+  promotionSpendTooltipState.value = {
+    ...promotionSpendTooltipState.value,
+    visible: true,
+    title: formatDate(date),
+    rows: [
+      {
+        id: 'promotion-spend',
+        label: 'Продвижение',
+        color: PROMOTION_SPEND_COLOR,
+        value: formatCurrency(value)
+      }
+    ]
+  };
+  updateTooltipPosition(promotionSpendTooltipState.value, promotionSpendChartShell.value, param.point);
 };
 
 const renderChart = async () => {
@@ -385,7 +471,7 @@ const renderChart = async () => {
     },
     ...createChartInteractionOptions({
       timeScale: {
-        visible: true,
+        visible: false,
         borderVisible: false,
         timeVisible: false,
         secondsVisible: false,
@@ -423,10 +509,75 @@ const renderChart = async () => {
   updateStackedSeriesData();
   chartInstance.subscribeCrosshairMove(handleCrosshairMove);
 
+  const promotionSpendContainer = promotionSpendChartContainer.value;
+  if (promotionSpendContainer) {
+    promotionSpendChartInstance = createChart(promotionSpendContainer, {
+      width: Math.max(promotionSpendContainer.clientWidth, 1),
+      height: Math.max(promotionSpendContainer.clientHeight, 1),
+      layout: {
+        background: {type: ColorType.Solid, color: 'transparent'},
+        textColor: '#2f2f2f',
+        fontFamily: 'inherit',
+        fontSize: 11,
+        attributionLogo: false
+      },
+      grid: {
+        vertLines: {visible: false},
+        horzLines: {visible: false}
+      },
+      rightPriceScale: {visible: false},
+      leftPriceScale: {
+        visible: true,
+        borderVisible: false,
+        minimumWidth: 50,
+        scaleMargins: {top: 0.08, bottom: 0.04}
+      },
+      ...createChartInteractionOptions({
+        timeScale: {
+          visible: true,
+          borderVisible: false,
+          timeVisible: false,
+          secondsVisible: false,
+          tickMarkFormatter: formatDate
+        }
+      }),
+      crosshair: {
+        mode: CrosshairMode.Normal,
+        vertLine: {
+          visible: true,
+          labelVisible: false,
+          color: 'rgba(47, 47, 47, 0.35)',
+          width: 1,
+          style: LineStyle.Dashed
+        },
+        horzLine: {visible: false, labelVisible: false}
+      },
+      localization: {
+        locale: 'ru-RU',
+        priceFormatter: value => formatCurrency(value)
+      }
+    });
+
+    promotionSpendSeries = promotionSpendChartInstance.addHistogramSeries({
+      color: PROMOTION_SPEND_COLOR,
+      priceScaleId: 'left',
+      base: 0,
+      lastValueVisible: false,
+      priceLineVisible: false,
+      priceFormat: {type: 'price', precision: 2, minMove: 0.01}
+    });
+    promotionSpendSeries.setData(promotionSpendData.value);
+    promotionSpendChartInstance.subscribeCrosshairMove(handlePromotionSpendCrosshairMove);
+    promotionSpendResizeObserver = setupResizeObserver(promotionSpendContainer, promotionSpendChartInstance);
+  }
+
   resizeObserver = setupResizeObserver(container, chartInstance);
   chartInteractionController = createLinkedChartInteractionController();
   chartInteractionController.setPointCount(chartDates.value.length);
   chartInteractionController.attach({chart: chartInstance, container});
+  if (promotionSpendChartInstance && promotionSpendContainer) {
+    chartInteractionController.attach({chart: promotionSpendChartInstance, container: promotionSpendContainer});
+  }
   const initialRange = chartInteractionController.getInitialRange();
   if (initialRange) {
     chartInteractionController.setRange(initialRange);
@@ -458,7 +609,8 @@ const loadData = async () => {
 
     rows.value = Array.isArray(breakdownResponse.data?.dates) ? breakdownResponse.data.dates : [];
     itemTotals.value = Array.isArray(breakdownResponse.data?.items) ? breakdownResponse.data.items : [];
-    totalSpend.value = (Array.isArray(summaryResponse.data) ? summaryResponse.data : [])
+    summaryRows.value = Array.isArray(summaryResponse.data) ? summaryResponse.data : [];
+    totalSpend.value = summaryRows.value
       .reduce((sum, row) => sum + toNumber(row.spend), 0);
     await renderChart();
   } catch (requestError) {
@@ -547,7 +699,7 @@ onBeforeUnmount(destroyChart);
 
 .avito-chart-summary {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
   gap: 10px;
   margin-bottom: 14px;
 }
@@ -579,6 +731,12 @@ onBeforeUnmount(destroyChart);
   align-items: stretch;
 }
 
+.avito-chart-stack {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
 .avito-chart-shell {
   position: relative;
   min-height: 420px;
@@ -588,9 +746,29 @@ onBeforeUnmount(destroyChart);
   overflow: hidden;
 }
 
+.avito-chart-shell--spend {
+  min-height: 190px;
+}
+
+.avito-chart-section-title {
+  position: absolute;
+  top: 10px;
+  left: 12px;
+  z-index: 2;
+  color: #526070;
+  font-size: 12px;
+  font-weight: 600;
+  pointer-events: none;
+}
+
 .avito-chart-canvas {
   height: 420px;
   min-height: 420px;
+}
+
+.avito-chart-canvas--spend {
+  height: 190px;
+  min-height: 190px;
 }
 
 .avito-chart-tooltip {
@@ -642,7 +820,7 @@ onBeforeUnmount(destroyChart);
 }
 
 .avito-legend {
-  max-height: 420px;
+  max-height: 620px;
   overflow-y: auto;
   border: 1px solid #e4e9f1;
   border-radius: 10px;
