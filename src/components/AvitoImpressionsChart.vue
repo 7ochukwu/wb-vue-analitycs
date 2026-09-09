@@ -468,6 +468,22 @@ const handlePromotionSpendCrosshairMove = (param) => {
   updateTooltipPosition(promotionSpendTooltipState.value, promotionSpendChartShell.value, param.point);
 };
 
+const syncChartPriceScaleWidths = () => {
+  if (!chartInstance || !promotionSpendChartInstance) return;
+  const targetLeftWidth = Math.max(
+    chartInstance.priceScale('left').width(),
+    promotionSpendChartInstance.priceScale('left').width(),
+    50
+  );
+
+  chartInstance.applyOptions({
+    leftPriceScale: {minimumWidth: targetLeftWidth}
+  });
+  promotionSpendChartInstance.applyOptions({
+    leftPriceScale: {minimumWidth: targetLeftWidth}
+  });
+};
+
 const renderChart = async () => {
   await nextTick();
   destroyChart();
@@ -494,7 +510,7 @@ const renderChart = async () => {
       visible: true,
       borderVisible: false,
       minimumWidth: 50,
-      scaleMargins: {top: 0.04, bottom: 0.02}
+      scaleMargins: {top: 0.06, bottom: 0.04}
     },
     ...createChartInteractionOptions({
       timeScale: {
@@ -557,7 +573,7 @@ const renderChart = async () => {
         visible: true,
         borderVisible: false,
         minimumWidth: 50,
-        scaleMargins: {top: 0.08, bottom: 0.04}
+        scaleMargins: {top: 0.06, bottom: 0.04}
       },
       ...createChartInteractionOptions({
         timeScale: {
@@ -618,6 +634,7 @@ const renderChart = async () => {
   if (initialRange) {
     chartInteractionController.setRange(initialRange);
   }
+  syncChartPriceScaleWidths();
 };
 
 const loadData = async () => {
@@ -769,21 +786,22 @@ onBeforeUnmount(destroyChart);
 
 .avito-chart-stack {
   display: grid;
-  gap: 10px;
+  gap: 0;
   min-width: 0;
-}
-
-.avito-chart-shell {
-  position: relative;
-  min-height: 420px;
   border: 1px solid #e4e9f1;
   border-radius: 10px;
   background: #ffffff;
   overflow: hidden;
 }
 
+.avito-chart-shell {
+  position: relative;
+  min-height: 420px;
+}
+
 .avito-chart-shell--spend {
   min-height: 190px;
+  border-top: 1px solid #edf1f7;
 }
 
 .avito-chart-section-title {
