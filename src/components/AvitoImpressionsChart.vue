@@ -851,7 +851,6 @@ onBeforeUnmount(destroyChart);
   min-width: 0;
   border: 1px solid #e4e9f1;
   border-radius: 10px;
-  background: #ffffff;
   overflow: hidden;
 }
 
