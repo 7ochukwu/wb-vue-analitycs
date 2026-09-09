@@ -198,6 +198,9 @@ let chartInteractionController = null;
 let chartSeriesMetas = [];
 let promotionSpendSeries = null;
 let paidViewsSpendSeries = null;
+let syncingCrosshair = false;
+let chartCrosshairAnchorSeries = null;
+let promotionSpendCrosshairAnchorSeries = null;
 
 const totalViews = computed(() => itemTotals.value.reduce((sum, item) => sum + toNumber(item.uniqViews), 0));
 const totalContacts = computed(() => itemTotals.value.reduce((sum, item) => sum + toNumber(item.uniqContacts), 0));
@@ -327,6 +330,9 @@ const destroyChart = () => {
   chartSeriesMetas = [];
   promotionSpendSeries = null;
   paidViewsSpendSeries = null;
+  syncingCrosshair = false;
+  chartCrosshairAnchorSeries = null;
+  promotionSpendCrosshairAnchorSeries = null;
   tooltipState.value.visible = false;
   promotionSpendTooltipState.value.visible = false;
 };
@@ -389,8 +395,10 @@ const updateTooltipPosition = (state, hostEl, point) => {
 };
 
 const handleCrosshairMove = (param) => {
+  if (syncingCrosshair) return;
   if (!param?.time || !param?.point || !chartContainer.value) {
     tooltipState.value.visible = false;
+    clearSyncedCrosshair('chart');
     return;
   }
 
@@ -398,8 +406,11 @@ const handleCrosshairMove = (param) => {
   const dateIndex = chartDates.value.indexOf(date);
   if (dateIndex < 0) {
     tooltipState.value.visible = false;
+    clearSyncedCrosshair('chart');
     return;
   }
+
+  syncCrosshair('chart', param.time);
 
   const rowsForTooltip = chartSeriesMetas
     .filter(meta => !hiddenItemIds.value.has(meta.id))
@@ -426,8 +437,10 @@ const handleCrosshairMove = (param) => {
 };
 
 const handlePromotionSpendCrosshairMove = (param) => {
+  if (syncingCrosshair) return;
   if (!param?.time || !param?.point || !promotionSpendChartContainer.value) {
     promotionSpendTooltipState.value.visible = false;
+    clearSyncedCrosshair('spend');
     return;
   }
 
@@ -438,8 +451,11 @@ const handlePromotionSpendCrosshairMove = (param) => {
   const paidViewsSpend = paidViewsSpendByDate.get(date);
   if (promotionSpend === undefined && paidViewsSpend === undefined) {
     promotionSpendTooltipState.value.visible = false;
+    clearSyncedCrosshair('spend');
     return;
   }
+
+  syncCrosshair('spend', param.time);
 
   const rows = [];
   if (promotionSpend !== undefined) {
@@ -466,6 +482,34 @@ const handlePromotionSpendCrosshairMove = (param) => {
     rows
   };
   updateTooltipPosition(promotionSpendTooltipState.value, promotionSpendChartShell.value, param.point);
+};
+
+const clearSyncedCrosshair = (source) => {
+  if (syncingCrosshair) return;
+  syncingCrosshair = true;
+  if (source !== 'chart') {
+    chartInstance?.clearCrosshairPosition?.();
+  }
+  if (source !== 'spend') {
+    promotionSpendChartInstance?.clearCrosshairPosition?.();
+  }
+  syncingCrosshair = false;
+};
+
+const syncCrosshair = (source, timeValue) => {
+  if (syncingCrosshair) return;
+
+  const timeKey = toTimeKey(timeValue);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(timeKey)) return;
+
+  syncingCrosshair = true;
+  if (source !== 'chart' && chartInstance && chartCrosshairAnchorSeries) {
+    chartInstance.setCrosshairPosition(0, timeKey, chartCrosshairAnchorSeries);
+  }
+  if (source !== 'spend' && promotionSpendChartInstance && promotionSpendCrosshairAnchorSeries) {
+    promotionSpendChartInstance.setCrosshairPosition(0, timeKey, promotionSpendCrosshairAnchorSeries);
+  }
+  syncingCrosshair = false;
 };
 
 const syncChartPriceScaleWidths = () => {
@@ -550,6 +594,15 @@ const renderChart = async () => {
     });
   });
   updateStackedSeriesData();
+  chartCrosshairAnchorSeries = chartInstance.addLineSeries({
+    color: 'rgba(0, 0, 0, 0)',
+    lineWidth: 1,
+    priceScaleId: 'left',
+    lastValueVisible: false,
+    priceLineVisible: false,
+    crosshairMarkerVisible: false
+  });
+  chartCrosshairAnchorSeries.setData(chartDates.value.map(time => ({time, value: 0})));
   chartInstance.subscribeCrosshairMove(handleCrosshairMove);
 
   const promotionSpendContainer = promotionSpendChartContainer.value;
@@ -619,6 +672,15 @@ const renderChart = async () => {
       priceFormat: {type: 'price', precision: 2, minMove: 0.01}
     });
     paidViewsSpendSeries.setData(paidViewsSpendData.value);
+    promotionSpendCrosshairAnchorSeries = promotionSpendChartInstance.addLineSeries({
+      color: 'rgba(0, 0, 0, 0)',
+      lineWidth: 1,
+      priceScaleId: 'left',
+      lastValueVisible: false,
+      priceLineVisible: false,
+      crosshairMarkerVisible: false
+    });
+    promotionSpendCrosshairAnchorSeries.setData(chartDates.value.map(time => ({time, value: 0})));
     promotionSpendChartInstance.subscribeCrosshairMove(handlePromotionSpendCrosshairMove);
     promotionSpendResizeObserver = setupResizeObserver(promotionSpendContainer, promotionSpendChartInstance);
   }
