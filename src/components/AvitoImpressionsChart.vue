@@ -36,63 +36,20 @@
     <div v-else-if="!loading && rows.length === 0" class="avito-chart-state">Нет данных за выбранный период</div>
 
     <div v-if="rows.length" class="avito-breakdown-layout">
-      <div
-        class="avito-stacked-chart"
-        :style="{
-          '--bar-gap': `${barGap}px`,
-          '--max-views': Math.max(visibleMaxDailyViews, 1)
-        }"
-      >
-        <div class="avito-stacked-toolbar">
-          <div>
-            <strong>{{ visibleRangeLabel }}</strong>
-            <span>Колесо — сжать/расширить, перетаскивание — сдвинуть</span>
-          </div>
-          <button class="avito-chart-button avito-chart-button--secondary" type="button" @click="resetVisibleRange">
-            Сбросить
-          </button>
-        </div>
-        <div class="avito-stacked-scale">
-          <span>{{ formatNumber(visibleMaxDailyViews) }}</span>
-          <span>{{ formatNumber(Math.round(visibleMaxDailyViews / 2)) }}</span>
-          <span>0</span>
-        </div>
+      <div ref="chartShell" class="avito-chart-shell">
+        <div ref="chartContainer" class="avito-chart-canvas"></div>
         <div
-          class="avito-stacked-plot"
-          :class="{ 'avito-stacked-plot--dragging': isPanning }"
-          @wheel.prevent="handleChartWheel"
-          @pointerdown="startChartPan"
-          @pointermove="moveChartPan"
-          @pointerup="endChartPan"
-          @pointercancel="endChartPan"
-          @pointerleave="endChartPan"
+          class="avito-chart-tooltip"
+          :class="{ 'avito-chart-tooltip--visible': tooltipState.visible }"
+          :style="{ left: `${tooltipState.left}px`, top: `${tooltipState.top}px` }"
         >
-          <div class="avito-stacked-grid-line avito-stacked-grid-line--top"></div>
-          <div class="avito-stacked-grid-line avito-stacked-grid-line--middle"></div>
-          <div class="avito-stacked-bars">
-            <div
-              v-for="(row, index) in visibleRows"
-              :key="row.date"
-              class="avito-stacked-day"
-              :title="`${formatDate(row.date)}: ${formatNumber(row.uniqViews)} показов`"
-            >
-              <div class="avito-stacked-bar-shell">
-                <div class="avito-stacked-bar" :style="{ height: getBarHeight(row.uniqViews) }">
-                  <div
-                    v-for="segment in getVisibleSegments(row)"
-                    :key="`${row.date}-${segment.itemId}`"
-                    class="avito-stacked-segment"
-                    :style="{
-                      height: getSegmentHeight(segment.uniqViews, row.uniqViews),
-                      backgroundColor: getItemColor(segment.itemId)
-                    }"
-                    :title="`${segment.title}: ${formatNumber(segment.uniqViews)} показов (${formatPercent(getShare(segment.uniqViews, row.uniqViews))})`"
-                  ></div>
-                </div>
-              </div>
-              <span class="avito-stacked-value">{{ showBarValues ? formatCompactNumber(row.uniqViews) : '' }}</span>
-              <span class="avito-stacked-date">{{ index % dateLabelStep === 0 ? formatDate(row.date) : '' }}</span>
-            </div>
+          <div class="avito-chart-tooltip-title">{{ tooltipState.title }}</div>
+          <div v-for="row in tooltipState.rows" :key="row.id" class="avito-chart-tooltip-row">
+            <span class="avito-chart-tooltip-name">
+              <span class="avito-legend-marker" :style="{ backgroundColor: row.color }"></span>
+              {{ row.label }}
+            </span>
+            <span class="avito-chart-tooltip-value">{{ row.value }}</span>
           </div>
         </div>
       </div>
@@ -143,8 +100,13 @@
 </template>
 
 <script setup>
-import {computed, ref, watch} from 'vue';
+import {computed, nextTick, onBeforeUnmount, ref, watch} from 'vue';
+import {ColorType, createChart, CrosshairMode, LineStyle} from 'lightweight-charts';
 import api from '../api';
+import {
+  createChartInteractionOptions,
+  createLinkedChartInteractionController
+} from '../utils/lightweightChartInteractions';
 
 const props = defineProps({
   startDate: {
@@ -172,52 +134,32 @@ const colors = [
   '#828282'
 ];
 
-const MIN_VISIBLE_DAYS = 4;
-const DEFAULT_VISIBLE_DAYS = 30;
-
 const rows = ref([]);
 const itemTotals = ref([]);
 const loading = ref(false);
 const syncing = ref(false);
 const error = ref('');
 const hiddenItemIds = ref(new Set());
-const visibleStart = ref(0);
-const visibleCount = ref(DEFAULT_VISIBLE_DAYS);
-const isPanning = ref(false);
+const chartContainer = ref(null);
+const chartShell = ref(null);
+const tooltipState = ref({
+  visible: false,
+  left: 0,
+  top: 0,
+  title: '',
+  rows: []
+});
 
-let panStartX = 0;
-let panStartIndex = 0;
+let chartInstance = null;
+let resizeObserver = null;
+let chartInteractionController = null;
+let chartSeriesMetas = [];
 
 const totalViews = computed(() => itemTotals.value.reduce((sum, item) => sum + toNumber(item.uniqViews), 0));
 const totalContacts = computed(() => itemTotals.value.reduce((sum, item) => sum + toNumber(item.uniqContacts), 0));
 const totalFavorites = computed(() => itemTotals.value.reduce((sum, item) => sum + toNumber(item.uniqFavorites), 0));
 const totalSpend = ref(0);
-const visibleRows = computed(() => {
-  const start = Math.min(visibleStart.value, Math.max(rows.value.length - 1, 0));
-  const count = Math.min(visibleCount.value, rows.value.length);
-  return rows.value.slice(start, start + count);
-});
-const visibleMaxDailyViews = computed(() => (
-  visibleRows.value.reduce((max, row) => Math.max(max, toNumber(row.uniqViews)), 0)
-));
-const visibleRangeLabel = computed(() => {
-  if (!visibleRows.value.length) return 'Нет данных';
-
-  const first = visibleRows.value[0];
-  const last = visibleRows.value[visibleRows.value.length - 1];
-  return `${formatDate(first.date)} — ${formatDate(last.date)} · ${visibleRows.value.length} дн.`;
-});
-const barGap = computed(() => {
-  if (visibleRows.value.length > 60) return 2;
-  if (visibleRows.value.length > 35) return 4;
-  return 6;
-});
-const dateLabelStep = computed(() => {
-  if (visibleRows.value.length > 60) return 7;
-  if (visibleRows.value.length > 35) return 3;
-  return 1;
-});
-const showBarValues = computed(() => visibleRows.value.length <= 45);
+const chartDates = computed(() => rows.value.map(row => row.date));
 
 const toNumber = (value) => {
   const number = Number(value);
@@ -225,12 +167,6 @@ const toNumber = (value) => {
 };
 
 const formatNumber = (value) => Number(value || 0).toLocaleString('ru-RU');
-
-const formatCompactNumber = (value) => {
-  const number = Number(value || 0);
-  if (number >= 1000) return `${Math.round(number / 100) / 10}к`;
-  return String(number);
-};
 
 const formatCurrency = (value) => Number(value || 0).toLocaleString('ru-RU', {
   maximumFractionDigits: 2,
@@ -242,9 +178,29 @@ const formatPercent = (value) => `${Number(value || 0).toLocaleString('ru-RU', {
   maximumFractionDigits: 1
 })}%`;
 
+const toTimeKey = (timeValue) => {
+  if (typeof timeValue === 'string') return timeValue;
+  if (typeof timeValue === 'number') {
+    const dateValue = new Date(timeValue * 1000);
+    return [
+      dateValue.getFullYear(),
+      String(dateValue.getMonth() + 1).padStart(2, '0'),
+      String(dateValue.getDate()).padStart(2, '0')
+    ].join('-');
+  }
+  if (timeValue && typeof timeValue === 'object') {
+    const {year, month, day} = timeValue;
+    if (Number.isFinite(year) && Number.isFinite(month) && Number.isFinite(day)) {
+      return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    }
+  }
+  return '';
+};
+
 const formatDate = (value) => {
-  const date = new Date(`${value}T00:00:00`);
-  if (Number.isNaN(date.getTime())) return value;
+  const timeKey = toTimeKey(value);
+  const date = new Date(`${timeKey}T00:00:00`);
+  if (Number.isNaN(date.getTime())) return timeKey;
   return date.toLocaleDateString('ru-RU', {day: '2-digit', month: '2-digit'});
 };
 
@@ -259,25 +215,6 @@ const getItemColor = (itemId) => {
   return colors[index >= 0 ? index % colors.length : colors.length - 1];
 };
 
-const getBarHeight = (value) => {
-  if (visibleMaxDailyViews.value <= 0) return '0%';
-  return `${Math.max((toNumber(value) / visibleMaxDailyViews.value) * 100, toNumber(value) > 0 ? 2 : 0)}%`;
-};
-
-const getSegmentHeight = (value, total) => {
-  const totalNumber = toNumber(total);
-  if (totalNumber <= 0) return '0%';
-  return `${Math.max((toNumber(value) / totalNumber) * 100, toNumber(value) > 0 ? 3 : 0)}%`;
-};
-
-const getVisibleSegments = (row) => {
-  const items = Array.isArray(row.items) ? row.items : [];
-  return items
-    .filter(item => !hiddenItemIds.value.has(Number(item.itemId)))
-    .filter(item => toNumber(item.uniqViews) > 0)
-    .sort((a, b) => toNumber(a.uniqViews) - toNumber(b.uniqViews));
-};
-
 const toggleItem = (itemId) => {
   const next = new Set(hiddenItemIds.value);
   const normalizedId = Number(itemId);
@@ -287,71 +224,212 @@ const toggleItem = (itemId) => {
     next.add(normalizedId);
   }
   hiddenItemIds.value = next;
+  tooltipState.value.visible = false;
+  updateStackedSeriesData();
 };
 
-const getClampedVisibleCount = (count) => {
-  const maxCount = Math.max(rows.value.length, 1);
-  return Math.min(Math.max(Math.round(count), Math.min(MIN_VISIBLE_DAYS, maxCount)), maxCount);
+const setupResizeObserver = (container, chart) => {
+  const observer = new ResizeObserver((entries) => {
+    const entry = entries[0];
+    if (!entry || !chart) return;
+
+    const width = Math.floor(entry.contentRect.width);
+    const height = Math.floor(entry.contentRect.height);
+    if (width > 0 && height > 0) {
+      chart.resize(width, height);
+    }
+  });
+  observer.observe(container);
+  return observer;
 };
 
-const setVisibleRange = (start, count = visibleCount.value) => {
-  const nextCount = getClampedVisibleCount(count);
-  const maxStart = Math.max(rows.value.length - nextCount, 0);
-  visibleCount.value = nextCount;
-  visibleStart.value = Math.min(Math.max(Math.round(start), 0), maxStart);
+const destroyChart = () => {
+  if (chartInteractionController) {
+    chartInteractionController.detach();
+    chartInteractionController = null;
+  }
+  if (resizeObserver) {
+    resizeObserver.disconnect();
+    resizeObserver = null;
+  }
+  if (chartInstance) {
+    chartInstance.remove();
+    chartInstance = null;
+  }
+  chartSeriesMetas = [];
+  tooltipState.value.visible = false;
 };
 
-const resetVisibleRange = () => {
-  const nextCount = getClampedVisibleCount(DEFAULT_VISIBLE_DAYS);
-  setVisibleRange(Math.max(rows.value.length - nextCount, 0), nextCount);
+const getItemViewsByDate = (itemId) => rows.value.map(row => {
+  const items = Array.isArray(row.items) ? row.items : [];
+  const item = items.find(rowItem => Number(rowItem.itemId) === Number(itemId));
+  return toNumber(item?.uniqViews);
+});
+
+const buildSeriesMetas = () => itemTotals.value.map(item => ({
+  id: Number(item.itemId),
+  label: item.title,
+  color: getItemColor(item.itemId),
+  values: getItemViewsByDate(item.itemId),
+  series: null
+}));
+
+const updateStackedSeriesData = () => {
+  if (!chartInstance || !chartSeriesMetas.length) return;
+
+  const dates = chartDates.value;
+  const cumulative = new Array(dates.length).fill(0);
+  chartSeriesMetas.forEach(meta => {
+    if (!meta.series) return;
+    if (hiddenItemIds.value.has(meta.id)) {
+      meta.series.setData([]);
+      meta.series.applyOptions({visible: false});
+      return;
+    }
+
+    const seriesData = dates.map((time, index) => {
+      cumulative[index] += toNumber(meta.values[index]);
+      return {
+        time,
+        value: cumulative[index]
+      };
+    });
+    meta.series.applyOptions({visible: true});
+    meta.series.setData(seriesData);
+  });
 };
 
-const handleChartWheel = (event) => {
-  if (rows.value.length <= MIN_VISIBLE_DAYS) return;
+const updateTooltipPosition = (point) => {
+  const hostEl = chartShell.value;
+  const tooltipEl = hostEl?.querySelector?.('.avito-chart-tooltip');
+  if (!hostEl || !tooltipEl || !point) return;
 
-  const isHorizontalPan = Math.abs(event.deltaX) > Math.abs(event.deltaY);
-  if (isHorizontalPan) {
-    const step = Math.max(1, Math.round(Math.abs(event.deltaX) / 40));
-    setVisibleRange(visibleStart.value + (event.deltaX > 0 ? step : -step));
+  const tooltipRect = tooltipEl.getBoundingClientRect();
+  const offset = 12;
+  let left = point.x + offset;
+  let top = point.y + offset;
+  if (left + tooltipRect.width > hostEl.clientWidth) {
+    left = point.x - tooltipRect.width - offset;
+  }
+  if (top + tooltipRect.height > hostEl.clientHeight) {
+    top = point.y - tooltipRect.height - offset;
+  }
+  tooltipState.value.left = Math.max(0, Math.min(left, hostEl.clientWidth - tooltipRect.width));
+  tooltipState.value.top = Math.max(0, Math.min(top, hostEl.clientHeight - tooltipRect.height));
+};
+
+const handleCrosshairMove = (param) => {
+  if (!param?.time || !param?.point || !chartContainer.value) {
+    tooltipState.value.visible = false;
     return;
   }
 
-  const bounds = event.currentTarget.getBoundingClientRect();
-  const pointerRatio = bounds.width > 0
-    ? Math.min(Math.max((event.clientX - bounds.left) / bounds.width, 0), 1)
-    : 0.5;
-  const nextCount = getClampedVisibleCount(
-    visibleCount.value * (event.deltaY < 0 ? 0.8 : 1.25)
-  );
-  const anchorIndex = visibleStart.value + pointerRatio * Math.max(visibleCount.value - 1, 0);
-  setVisibleRange(anchorIndex - pointerRatio * Math.max(nextCount - 1, 0), nextCount);
+  const date = toTimeKey(param.time);
+  const dateIndex = chartDates.value.indexOf(date);
+  if (dateIndex < 0) {
+    tooltipState.value.visible = false;
+    return;
+  }
+
+  const rowsForTooltip = chartSeriesMetas
+    .filter(meta => !hiddenItemIds.value.has(meta.id))
+    .map(meta => ({
+      id: meta.id,
+      label: meta.label,
+      color: meta.color,
+      rawValue: toNumber(meta.values[dateIndex])
+    }))
+    .filter(row => row.rawValue > 0)
+    .sort((a, b) => b.rawValue - a.rawValue)
+    .map(row => ({
+      ...row,
+      value: formatNumber(row.rawValue)
+    }));
+
+  tooltipState.value = {
+    ...tooltipState.value,
+    visible: rowsForTooltip.length > 0,
+    title: formatDate(date),
+    rows: rowsForTooltip
+  };
+  updateTooltipPosition(param.point);
 };
 
-const startChartPan = (event) => {
-  if (event.button !== 0 || rows.value.length <= visibleCount.value) return;
+const renderChart = async () => {
+  await nextTick();
+  destroyChart();
 
-  isPanning.value = true;
-  panStartX = event.clientX;
-  panStartIndex = visibleStart.value;
-  event.preventDefault();
-  event.currentTarget.setPointerCapture?.(event.pointerId);
-};
+  const container = chartContainer.value;
+  if (!container || !rows.value.length) return;
 
-const moveChartPan = (event) => {
-  if (!isPanning.value) return;
+  chartInstance = createChart(container, {
+    width: Math.max(container.clientWidth, 1),
+    height: Math.max(container.clientHeight, 1),
+    layout: {
+      background: {type: ColorType.Solid, color: 'transparent'},
+      textColor: '#2f2f2f',
+      fontFamily: 'inherit',
+      fontSize: 11,
+      attributionLogo: false
+    },
+    grid: {
+      vertLines: {visible: false},
+      horzLines: {visible: false}
+    },
+    rightPriceScale: {visible: false},
+    leftPriceScale: {
+      visible: true,
+      borderVisible: false,
+      minimumWidth: 50,
+      scaleMargins: {top: 0.04, bottom: 0.02}
+    },
+    ...createChartInteractionOptions({
+      timeScale: {
+        visible: true,
+        borderVisible: false,
+        timeVisible: false,
+        secondsVisible: false,
+        tickMarkFormatter: formatDate
+      }
+    }),
+    crosshair: {
+      mode: CrosshairMode.Normal,
+      vertLine: {
+        visible: true,
+        labelVisible: false,
+        color: 'rgba(47, 47, 47, 0.35)',
+        width: 1,
+        style: LineStyle.Dashed
+      },
+      horzLine: {visible: false, labelVisible: false}
+    },
+    localization: {
+      locale: 'ru-RU',
+      priceFormatter: value => formatNumber(value)
+    }
+  });
 
-  const bounds = event.currentTarget.getBoundingClientRect();
-  const dayWidth = Math.max(bounds.width / Math.max(visibleCount.value, 1), 8);
-  const dayShift = Math.round((panStartX - event.clientX) / dayWidth);
-  setVisibleRange(panStartIndex + dayShift);
-};
+  chartSeriesMetas = buildSeriesMetas();
+  [...chartSeriesMetas].reverse().forEach(meta => {
+    meta.series = chartInstance.addHistogramSeries({
+      color: meta.color,
+      priceScaleId: 'left',
+      base: 0,
+      lastValueVisible: false,
+      priceLineVisible: false,
+      priceFormat: {type: 'price', precision: 0, minMove: 1}
+    });
+  });
+  updateStackedSeriesData();
+  chartInstance.subscribeCrosshairMove(handleCrosshairMove);
 
-const endChartPan = (event) => {
-  if (!isPanning.value) return;
-
-  isPanning.value = false;
-  if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
-    event.currentTarget.releasePointerCapture(event.pointerId);
+  resizeObserver = setupResizeObserver(container, chartInstance);
+  chartInteractionController = createLinkedChartInteractionController();
+  chartInteractionController.setPointCount(chartDates.value.length);
+  chartInteractionController.attach({chart: chartInstance, container});
+  const initialRange = chartInteractionController.getInitialRange();
+  if (initialRange) {
+    chartInteractionController.setRange(initialRange);
   }
 };
 
@@ -382,6 +460,7 @@ const loadData = async () => {
     itemTotals.value = Array.isArray(breakdownResponse.data?.items) ? breakdownResponse.data.items : [];
     totalSpend.value = (Array.isArray(summaryResponse.data) ? summaryResponse.data : [])
       .reduce((sum, row) => sum + toNumber(row.spend), 0);
+    await renderChart();
   } catch (requestError) {
     error.value = requestError?.response?.data?.message
       || requestError?.response?.data?.error
@@ -414,7 +493,7 @@ const syncData = async () => {
 };
 
 watch(() => [props.startDate, props.endDate], loadData, {immediate: true});
-watch(rows, resetVisibleRange);
+onBeforeUnmount(destroyChart);
 </script>
 
 <style scoped>
@@ -455,11 +534,6 @@ watch(rows, resetVisibleRange);
 .avito-chart-button:disabled {
   cursor: default;
   opacity: 0.65;
-}
-
-.avito-chart-button--secondary {
-  background: #ffffff;
-  color: #526070;
 }
 
 .avito-chart-spinner {
@@ -505,131 +579,66 @@ watch(rows, resetVisibleRange);
   align-items: stretch;
 }
 
-.avito-stacked-chart {
-  display: grid;
-  grid-template-columns: 56px minmax(0, 1fr);
-  grid-template-rows: auto 1fr;
+.avito-chart-shell {
+  position: relative;
   min-height: 420px;
   border: 1px solid #e4e9f1;
   border-radius: 10px;
   background: #ffffff;
-  padding: 16px 14px 12px;
+  overflow: hidden;
 }
 
-.avito-stacked-toolbar {
-  grid-column: 1 / -1;
+.avito-chart-canvas {
+  height: 420px;
+  min-height: 420px;
+}
+
+.avito-chart-tooltip {
+  position: absolute;
+  z-index: 4;
+  min-width: 190px;
+  max-width: 320px;
+  border: 1px solid rgba(123, 135, 148, 0.22);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.96);
+  box-shadow: 0 12px 28px rgba(31, 41, 55, 0.14);
+  color: #202b3c;
+  font-size: 12px;
+  opacity: 0;
+  padding: 8px 10px;
+  pointer-events: none;
+  transform: translateY(2px);
+  transition: opacity 0.12s ease, transform 0.12s ease;
+}
+
+.avito-chart-tooltip--visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.avito-chart-tooltip-title {
+  margin-bottom: 6px;
+  color: #526070;
+  font-weight: 600;
+}
+
+.avito-chart-tooltip-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 12px;
-  color: #667085;
-  font-size: 12px;
+  gap: 14px;
+  line-height: 1.5;
 }
 
-.avito-stacked-toolbar strong {
-  display: block;
-  margin-bottom: 2px;
-  color: #202b3c;
-  font-size: 13px;
-}
-
-.avito-stacked-scale {
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  padding: 0 8px 42px 0;
-  color: #7b8794;
-  font-size: 11px;
-  text-align: right;
-}
-
-.avito-stacked-plot {
-  position: relative;
+.avito-chart-tooltip-name {
+  display: inline-flex;
+  align-items: center;
   min-width: 0;
-  cursor: grab;
-  touch-action: pan-y;
-  user-select: none;
+  gap: 6px;
 }
 
-.avito-stacked-plot--dragging {
-  cursor: grabbing;
-}
-
-.avito-stacked-grid-line {
-  position: absolute;
-  right: 0;
-  left: 0;
-  height: 1px;
-  background: #eef1f6;
-  pointer-events: none;
-}
-
-.avito-stacked-grid-line--top {
-  top: 0;
-}
-
-.avito-stacked-grid-line--middle {
-  top: 50%;
-}
-
-.avito-stacked-bars {
-  position: relative;
-  z-index: 1;
-  display: flex;
-  align-items: flex-end;
-  gap: var(--bar-gap, 6px);
-  height: 360px;
-  overflow: hidden;
-  padding-bottom: 4px;
-}
-
-.avito-stacked-day {
-  flex: 1 1 0;
-  display: grid;
-  grid-template-rows: 1fr 18px 20px;
-  min-width: 4px;
-  height: 100%;
-  text-align: center;
-}
-
-.avito-stacked-bar-shell {
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
-  min-height: 0;
-}
-
-.avito-stacked-bar {
-  display: flex;
-  flex-direction: column-reverse;
-  width: 100%;
-  max-width: 44px;
-  min-height: 0;
-  border-radius: 5px 5px 0 0;
-  overflow: hidden;
-  background: #f0f4fa;
-  transition: height 0.2s ease;
-}
-
-.avito-stacked-segment {
-  min-height: 1px;
-}
-
-.avito-stacked-value {
-  align-self: end;
-  color: #4f5f72;
-  font-size: 11px;
-  line-height: 18px;
-}
-
-.avito-stacked-date {
-  color: #7b8794;
-  font-size: 10px;
-  line-height: 20px;
-  white-space: nowrap;
-  transform: rotate(-35deg);
-  transform-origin: top center;
+.avito-chart-tooltip-value {
+  font-weight: 700;
 }
 
 .avito-legend {
