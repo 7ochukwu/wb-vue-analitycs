@@ -36,7 +36,7 @@
       </div>
       <div class="avito-chart-summary-card">
         <span class="avito-chart-summary-label">Платные показы</span>
-        <strong>{{ formatNumber(totalPaidViews) }}</strong>
+        <strong>{{ formatCurrency(totalPaidViewsSpend) }}</strong>
       </div>
     </div>
 
@@ -235,7 +235,7 @@ const totalContacts = computed(() => itemTotals.value.reduce((sum, item) => sum 
 const totalFavorites = computed(() => itemTotals.value.reduce((sum, item) => sum + toNumber(item.uniqFavorites), 0));
 const totalSpend = ref(0);
 const totalPromotionSpend = computed(() => summaryRows.value.reduce((sum, row) => sum + toNumber(row.promotionSpend), 0));
-const totalPaidViews = computed(() => summaryRows.value.reduce((sum, row) => sum + toNumber(row.paidViews), 0));
+const totalPaidViewsSpend = computed(() => summaryRows.value.reduce((sum, row) => sum + toNumber(row.paidViewsSpend), 0));
 const chartDates = computed(() => rows.value.map(row => row.date));
 const promotionSpendData = computed(() => {
   const spendByDate = new Map(summaryRows.value.map(row => [row.date, toNumber(row.promotionSpend)]));
@@ -244,11 +244,11 @@ const promotionSpendData = computed(() => {
     value: spendByDate.get(date) ?? 0
   }));
 });
-const paidViewsData = computed(() => {
-  const paidViewsByDate = new Map(summaryRows.value.map(row => [row.date, toNumber(row.paidViews)]));
+const paidViewsSpendData = computed(() => {
+  const spendByDate = new Map(summaryRows.value.map(row => [row.date, toNumber(row.paidViewsSpend)]));
   return chartDates.value.map(date => ({
     time: date,
-    value: paidViewsByDate.get(date) ?? 0
+    value: spendByDate.get(date) ?? 0
   }));
 });
 
@@ -502,8 +502,8 @@ const handlePaidViewsCrosshairMove = (param) => {
   }
 
   const date = toTimeKey(param.time);
-  const paidViewsByDate = new Map(summaryRows.value.map(row => [row.date, toNumber(row.paidViews)]));
-  const value = paidViewsByDate.get(date);
+  const spendByDate = new Map(summaryRows.value.map(row => [row.date, toNumber(row.paidViewsSpend)]));
+  const value = spendByDate.get(date);
   if (value === undefined) {
     paidViewsTooltipState.value.visible = false;
     return;
@@ -518,7 +518,7 @@ const handlePaidViewsCrosshairMove = (param) => {
         id: 'paid-views',
         label: 'Платные показы',
         color: PAID_VIEWS_COLOR,
-        value: formatNumber(value)
+        value: formatCurrency(value)
       }
     ]
   };
@@ -700,7 +700,7 @@ const renderChart = async () => {
       },
       localization: {
         locale: 'ru-RU',
-        priceFormatter: value => formatNumber(value)
+        priceFormatter: value => formatCurrency(value)
       }
     });
 
@@ -710,9 +710,9 @@ const renderChart = async () => {
       base: 0,
       lastValueVisible: false,
       priceLineVisible: false,
-      priceFormat: {type: 'price', precision: 0, minMove: 1}
+      priceFormat: {type: 'price', precision: 2, minMove: 0.01}
     });
-    paidViewsSeries.setData(paidViewsData.value);
+    paidViewsSeries.setData(paidViewsSpendData.value);
     paidViewsChartInstance.subscribeCrosshairMove(handlePaidViewsCrosshairMove);
     paidViewsResizeObserver = setupResizeObserver(paidViewsContainer, paidViewsChartInstance);
   }
