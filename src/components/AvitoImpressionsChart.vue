@@ -36,18 +36,42 @@
     <div v-else-if="!loading && rows.length === 0" class="avito-chart-state">Нет данных за выбранный период</div>
 
     <div v-if="rows.length" class="avito-breakdown-layout">
-      <div class="avito-stacked-chart" :style="{ '--max-views': Math.max(maxDailyViews, 1) }">
+      <div
+        class="avito-stacked-chart"
+        :style="{
+          '--bar-gap': `${barGap}px`,
+          '--max-views': Math.max(visibleMaxDailyViews, 1)
+        }"
+      >
+        <div class="avito-stacked-toolbar">
+          <div>
+            <strong>{{ visibleRangeLabel }}</strong>
+            <span>Колесо — сжать/расширить, перетаскивание — сдвинуть</span>
+          </div>
+          <button class="avito-chart-button avito-chart-button--secondary" type="button" @click="resetVisibleRange">
+            Сбросить
+          </button>
+        </div>
         <div class="avito-stacked-scale">
-          <span>{{ formatNumber(maxDailyViews) }}</span>
-          <span>{{ formatNumber(Math.round(maxDailyViews / 2)) }}</span>
+          <span>{{ formatNumber(visibleMaxDailyViews) }}</span>
+          <span>{{ formatNumber(Math.round(visibleMaxDailyViews / 2)) }}</span>
           <span>0</span>
         </div>
-        <div class="avito-stacked-plot">
+        <div
+          class="avito-stacked-plot"
+          :class="{ 'avito-stacked-plot--dragging': isPanning }"
+          @wheel.prevent="handleChartWheel"
+          @pointerdown="startChartPan"
+          @pointermove="moveChartPan"
+          @pointerup="endChartPan"
+          @pointercancel="endChartPan"
+          @pointerleave="endChartPan"
+        >
           <div class="avito-stacked-grid-line avito-stacked-grid-line--top"></div>
           <div class="avito-stacked-grid-line avito-stacked-grid-line--middle"></div>
           <div class="avito-stacked-bars">
             <div
-              v-for="row in rows"
+              v-for="(row, index) in visibleRows"
               :key="row.date"
               class="avito-stacked-day"
               :title="`${formatDate(row.date)}: ${formatNumber(row.uniqViews)} показов`"
@@ -66,8 +90,8 @@
                   ></div>
                 </div>
               </div>
-              <span class="avito-stacked-value">{{ formatCompactNumber(row.uniqViews) }}</span>
-              <span class="avito-stacked-date">{{ formatDate(row.date) }}</span>
+              <span class="avito-stacked-value">{{ showBarValues ? formatCompactNumber(row.uniqViews) : '' }}</span>
+              <span class="avito-stacked-date">{{ index % dateLabelStep === 0 ? formatDate(row.date) : '' }}</span>
             </div>
           </div>
         </div>
@@ -148,18 +172,52 @@ const colors = [
   '#828282'
 ];
 
+const MIN_VISIBLE_DAYS = 4;
+const DEFAULT_VISIBLE_DAYS = 30;
+
 const rows = ref([]);
 const itemTotals = ref([]);
 const loading = ref(false);
 const syncing = ref(false);
 const error = ref('');
 const hiddenItemIds = ref(new Set());
+const visibleStart = ref(0);
+const visibleCount = ref(DEFAULT_VISIBLE_DAYS);
+const isPanning = ref(false);
+
+let panStartX = 0;
+let panStartIndex = 0;
 
 const totalViews = computed(() => itemTotals.value.reduce((sum, item) => sum + toNumber(item.uniqViews), 0));
 const totalContacts = computed(() => itemTotals.value.reduce((sum, item) => sum + toNumber(item.uniqContacts), 0));
 const totalFavorites = computed(() => itemTotals.value.reduce((sum, item) => sum + toNumber(item.uniqFavorites), 0));
 const totalSpend = ref(0);
-const maxDailyViews = computed(() => rows.value.reduce((max, row) => Math.max(max, toNumber(row.uniqViews)), 0));
+const visibleRows = computed(() => {
+  const start = Math.min(visibleStart.value, Math.max(rows.value.length - 1, 0));
+  const count = Math.min(visibleCount.value, rows.value.length);
+  return rows.value.slice(start, start + count);
+});
+const visibleMaxDailyViews = computed(() => (
+  visibleRows.value.reduce((max, row) => Math.max(max, toNumber(row.uniqViews)), 0)
+));
+const visibleRangeLabel = computed(() => {
+  if (!visibleRows.value.length) return 'Нет данных';
+
+  const first = visibleRows.value[0];
+  const last = visibleRows.value[visibleRows.value.length - 1];
+  return `${formatDate(first.date)} — ${formatDate(last.date)} · ${visibleRows.value.length} дн.`;
+});
+const barGap = computed(() => {
+  if (visibleRows.value.length > 60) return 2;
+  if (visibleRows.value.length > 35) return 4;
+  return 6;
+});
+const dateLabelStep = computed(() => {
+  if (visibleRows.value.length > 60) return 7;
+  if (visibleRows.value.length > 35) return 3;
+  return 1;
+});
+const showBarValues = computed(() => visibleRows.value.length <= 45);
 
 const toNumber = (value) => {
   const number = Number(value);
@@ -202,8 +260,8 @@ const getItemColor = (itemId) => {
 };
 
 const getBarHeight = (value) => {
-  if (maxDailyViews.value <= 0) return '0%';
-  return `${Math.max((toNumber(value) / maxDailyViews.value) * 100, toNumber(value) > 0 ? 2 : 0)}%`;
+  if (visibleMaxDailyViews.value <= 0) return '0%';
+  return `${Math.max((toNumber(value) / visibleMaxDailyViews.value) * 100, toNumber(value) > 0 ? 2 : 0)}%`;
 };
 
 const getSegmentHeight = (value, total) => {
@@ -229,6 +287,72 @@ const toggleItem = (itemId) => {
     next.add(normalizedId);
   }
   hiddenItemIds.value = next;
+};
+
+const getClampedVisibleCount = (count) => {
+  const maxCount = Math.max(rows.value.length, 1);
+  return Math.min(Math.max(Math.round(count), Math.min(MIN_VISIBLE_DAYS, maxCount)), maxCount);
+};
+
+const setVisibleRange = (start, count = visibleCount.value) => {
+  const nextCount = getClampedVisibleCount(count);
+  const maxStart = Math.max(rows.value.length - nextCount, 0);
+  visibleCount.value = nextCount;
+  visibleStart.value = Math.min(Math.max(Math.round(start), 0), maxStart);
+};
+
+const resetVisibleRange = () => {
+  const nextCount = getClampedVisibleCount(DEFAULT_VISIBLE_DAYS);
+  setVisibleRange(Math.max(rows.value.length - nextCount, 0), nextCount);
+};
+
+const handleChartWheel = (event) => {
+  if (rows.value.length <= MIN_VISIBLE_DAYS) return;
+
+  const isHorizontalPan = Math.abs(event.deltaX) > Math.abs(event.deltaY);
+  if (isHorizontalPan) {
+    const step = Math.max(1, Math.round(Math.abs(event.deltaX) / 40));
+    setVisibleRange(visibleStart.value + (event.deltaX > 0 ? step : -step));
+    return;
+  }
+
+  const bounds = event.currentTarget.getBoundingClientRect();
+  const pointerRatio = bounds.width > 0
+    ? Math.min(Math.max((event.clientX - bounds.left) / bounds.width, 0), 1)
+    : 0.5;
+  const nextCount = getClampedVisibleCount(
+    visibleCount.value * (event.deltaY < 0 ? 0.8 : 1.25)
+  );
+  const anchorIndex = visibleStart.value + pointerRatio * Math.max(visibleCount.value - 1, 0);
+  setVisibleRange(anchorIndex - pointerRatio * Math.max(nextCount - 1, 0), nextCount);
+};
+
+const startChartPan = (event) => {
+  if (event.button !== 0 || rows.value.length <= visibleCount.value) return;
+
+  isPanning.value = true;
+  panStartX = event.clientX;
+  panStartIndex = visibleStart.value;
+  event.preventDefault();
+  event.currentTarget.setPointerCapture?.(event.pointerId);
+};
+
+const moveChartPan = (event) => {
+  if (!isPanning.value) return;
+
+  const bounds = event.currentTarget.getBoundingClientRect();
+  const dayWidth = Math.max(bounds.width / Math.max(visibleCount.value, 1), 8);
+  const dayShift = Math.round((panStartX - event.clientX) / dayWidth);
+  setVisibleRange(panStartIndex + dayShift);
+};
+
+const endChartPan = (event) => {
+  if (!isPanning.value) return;
+
+  isPanning.value = false;
+  if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+    event.currentTarget.releasePointerCapture(event.pointerId);
+  }
 };
 
 const loadData = async () => {
@@ -290,6 +414,7 @@ const syncData = async () => {
 };
 
 watch(() => [props.startDate, props.endDate], loadData, {immediate: true});
+watch(rows, resetVisibleRange);
 </script>
 
 <style scoped>
@@ -330,6 +455,11 @@ watch(() => [props.startDate, props.endDate], loadData, {immediate: true});
 .avito-chart-button:disabled {
   cursor: default;
   opacity: 0.65;
+}
+
+.avito-chart-button--secondary {
+  background: #ffffff;
+  color: #526070;
 }
 
 .avito-chart-spinner {
@@ -378,11 +508,30 @@ watch(() => [props.startDate, props.endDate], loadData, {immediate: true});
 .avito-stacked-chart {
   display: grid;
   grid-template-columns: 56px minmax(0, 1fr);
+  grid-template-rows: auto 1fr;
   min-height: 420px;
   border: 1px solid #e4e9f1;
   border-radius: 10px;
   background: #ffffff;
   padding: 16px 14px 12px;
+}
+
+.avito-stacked-toolbar {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+  color: #667085;
+  font-size: 12px;
+}
+
+.avito-stacked-toolbar strong {
+  display: block;
+  margin-bottom: 2px;
+  color: #202b3c;
+  font-size: 13px;
 }
 
 .avito-stacked-scale {
@@ -398,6 +547,13 @@ watch(() => [props.startDate, props.endDate], loadData, {immediate: true});
 .avito-stacked-plot {
   position: relative;
   min-width: 0;
+  cursor: grab;
+  touch-action: pan-y;
+  user-select: none;
+}
+
+.avito-stacked-plot--dragging {
+  cursor: grabbing;
 }
 
 .avito-stacked-grid-line {
@@ -422,16 +578,17 @@ watch(() => [props.startDate, props.endDate], loadData, {immediate: true});
   z-index: 1;
   display: flex;
   align-items: flex-end;
-  gap: 6px;
+  gap: var(--bar-gap, 6px);
   height: 360px;
-  overflow-x: auto;
+  overflow: hidden;
   padding-bottom: 4px;
 }
 
 .avito-stacked-day {
+  flex: 1 1 0;
   display: grid;
   grid-template-rows: 1fr 18px 20px;
-  min-width: 32px;
+  min-width: 4px;
   height: 100%;
   text-align: center;
 }
