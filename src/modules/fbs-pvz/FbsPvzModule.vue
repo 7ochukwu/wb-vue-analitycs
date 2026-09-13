@@ -109,6 +109,12 @@ const formatMoscowDateTime = (value) => {
   }).format(parsed);
 };
 
+const formatServerMoscowDateTime = (value) => {
+  const parsed = parseServerDateTime(value);
+
+  return parsed ? formatMoscowDateTime(parsed.toISOString()) : '';
+};
+
 const parseServerDateTime = (value) => {
   if (!value) return null;
 
@@ -899,6 +905,9 @@ onUnmounted(() => {
           @click="openSupply(supply.id)"
         >
           <span class="fbs-supply-title">{{ supply.wb_supply_id || supply.name }}</span>
+          <span v-if="supply.created_at" class="fbs-supply-created">
+            Создана: {{ formatServerMoscowDateTime(supply.created_at) }} МСК
+          </span>
           <span>{{ statusLabels[supply.local_status] || supply.local_status }}</span>
           <span>{{ supply.orders_count }} заказов · {{ supply.stickers_count }} стикеров · {{ supply.trbx_count }} коробов</span>
           <span v-if="supply.wb_status?.title" class="fbs-supply-check" :class="`fbs-supply-check--${supply.wb_status.level || 'idle'}`">
@@ -1327,6 +1336,10 @@ button:disabled {
 }
 .fbs-supply-message {
   margin-top: 5px;
+}
+.fbs-supply-created {
+  margin-top: 3px;
+  color: #52616f !important;
 }
 .fbs-supply-checked {
   margin-top: 3px;
