@@ -658,6 +658,21 @@ const buildTsplBatch = async (stickers, { grouped = true } = {}) => {
   return new Uint8Array(bytes);
 };
 
+const postRawPrint = async (payload, printerName) => {
+  const printResponse = await fetch(`/api/print/raw?printer=${encodeURIComponent(printerName)}`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/octet-stream',
+    },
+    body: payload,
+  });
+
+  const result = await printResponse.json().catch(() => ({}));
+  if (!printResponse.ok) {
+    throw new Error(result?.error || 'Локальная печать не выполнена');
+  }
+};
+
 const printOrderStickersDirect = async () => {
   if (!selectedSupplyId.value) return;
   if (!await ensurePrintService()) return;
@@ -672,18 +687,7 @@ const printOrderStickersDirect = async () => {
     }
 
     const payload = await buildTsplBatch(stickers, { grouped: true });
-    const printResponse = await fetch(`/api/print/raw?printer=${encodeURIComponent(labelPrinterName)}`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/octet-stream',
-      },
-      body: payload,
-    });
-
-    const result = await printResponse.json().catch(() => ({}));
-    if (!printResponse.ok) {
-      throw new Error(result?.error || 'Локальная печать не выполнена');
-    }
+    await postRawPrint(payload, labelPrinterName);
   } catch (error) {
     errorMessage.value = getErrorText(error);
   } finally {
@@ -710,28 +714,15 @@ const printTrbxStickersDirect40x30 = async () => {
     }
     ensureUniqueTrbxStickers(stickers);
 
-    const bytes = [];
     for (const sticker of stickers) {
-      appendBytes(bytes, await imageToTspl(sticker, {
+      const payload = await imageToTspl(sticker, {
         labelWidth: 320,
         labelHeight: 240,
         widthMm: 40,
         heightMm: 30,
         threshold: 190,
-      }));
-    }
-
-    const printResponse = await fetch(`/api/print/raw?printer=${encodeURIComponent(labelPrinterName)}`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/octet-stream',
-      },
-      body: new Uint8Array(bytes),
-    });
-
-    const result = await printResponse.json().catch(() => ({}));
-    if (!printResponse.ok) {
-      throw new Error(result?.error || 'Локальная печать QR не выполнена');
+      });
+      await postRawPrint(new Uint8Array(payload), labelPrinterName);
     }
   } catch (error) {
     errorMessage.value = getErrorText(error);
