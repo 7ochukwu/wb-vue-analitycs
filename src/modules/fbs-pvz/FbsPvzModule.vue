@@ -248,12 +248,14 @@ const checkPrintService = async (printerKey = 'label') => {
     const printer = data?.printers?.[printerKey];
     const labelPrinter = data?.printers?.label;
     const trbxPrinter = data?.printers?.trbx;
+    const legacyServiceAvailable = response.ok && data?.ok === true && !data?.printers;
+    const targetPrinterAvailable = Boolean(printer?.available) || legacyServiceAvailable;
 
-    if (!response.ok || !printer?.available) {
+    if (!response.ok || !targetPrinterAvailable) {
       printService.value = {
         level: 'error',
         title: 'Печать недоступна',
-        message: printer?.state || data?.error || 'Print-service отвечает, но нужная очередь Xprinter недоступна.',
+        message: printer?.state || data?.error || `Очередь ${labelPrinterName} недоступна. Проверьте принтер 40×30 в macOS.`,
       };
 
       return false;
@@ -267,7 +269,7 @@ const checkPrintService = async (printerKey = 'label') => {
     printService.value = {
       level: 'ok',
       title: 'Печать доступна',
-      message: printerSummary || `${printer.name}: ${printer.state || 'очередь готова'}`,
+      message: printerSummary || `${printer?.name || labelPrinterName}: ${printer?.state || 'очередь готова'}`,
     };
 
     return true;
