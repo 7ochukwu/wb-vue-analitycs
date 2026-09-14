@@ -71,7 +71,7 @@ const bitmapDiagnostics = (buffer) => {
         if (commas < 5) break;
 
         const header = buffer.slice(offset, cursor).toString('ascii');
-        const match = header.match(/^BITMAP\\s+\\d+,\\d+,(\\d+),(\\d+),\\d+,$/);
+        const match = header.match(/^BITMAP\s+\d+,\d+,(\d+),(\d+),\d+,$/);
         if (!match) {
             offset = cursor;
             continue;

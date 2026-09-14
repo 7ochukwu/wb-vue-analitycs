@@ -746,18 +746,14 @@ const printTrbxStickersDirect40x30 = async () => {
     ensureUniqueTrbxStickers(stickers);
     await logTrbxStickerDiagnostics(stickers);
 
-    const bytes = [];
-    for (const sticker of stickers) {
-      appendBytes(bytes, await imageToTspl(sticker, {
-        labelWidth: 320,
-        labelHeight: 240,
-        widthMm: 40,
-        heightMm: 30,
-        threshold: 190,
-        postPrintDelayMs: 700,
-      }));
-    }
-    await postRawPrint(new Uint8Array(bytes), labelPrinterName);
+    const payloads = await Promise.all(stickers.map(sticker => imageToTspl(sticker, {
+      labelWidth: 320,
+      labelHeight: 240,
+      widthMm: 40,
+      heightMm: 30,
+      threshold: 190,
+    })));
+    await Promise.all(payloads.map(payload => postRawPrint(new Uint8Array(payload), labelPrinterName)));
   } catch (error) {
     errorMessage.value = getErrorText(error);
   } finally {
