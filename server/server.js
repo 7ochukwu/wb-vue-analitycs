@@ -146,17 +146,17 @@ app.post('/api/print/raw', async (req, res) => {
         bytes: bitmap.bytes,
         hash: bitmap.hash,
     }));
-    if (bitmaps.length > 0) {
-        const diagnostics = {
-            at: new Date().toISOString(),
-            printer,
-            bytes: req.body.length,
-            bitmaps,
-        };
-        lastPrintJobs.unshift(diagnostics);
-        lastPrintJobs.splice(10);
-        console.log('raw print', diagnostics);
-    }
+    const diagnostics = {
+        at: new Date().toISOString(),
+        printer,
+        bytes: req.body.length,
+        rawHash: createHash('sha256').update(req.body).digest('hex').slice(0, 12),
+        bitmapCount: bitmaps.length,
+        bitmaps,
+    };
+    lastPrintJobs.unshift(diagnostics);
+    lastPrintJobs.splice(10);
+    console.log('raw print', diagnostics);
 
     const lp = spawn('/usr/bin/lp', ['-d', printer, '-o', 'raw', spoolPath], {
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -184,6 +184,7 @@ app.post('/api/print/raw', async (req, res) => {
             ok: true,
             printer,
             bytes: req.body.length,
+            rawHash: diagnostics.rawHash,
             bitmaps,
             output: stdout.trim(),
         });

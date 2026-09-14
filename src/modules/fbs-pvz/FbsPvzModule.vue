@@ -428,6 +428,7 @@ const canvasToTspl = (canvas, {
   heightMm = 30,
   threshold = 180,
   invertBitmap = true,
+  postPrintDelayMs = 0,
 } = {}) => {
   const labelWidth = canvas.width;
   const labelHeight = canvas.height;
@@ -468,6 +469,9 @@ const canvasToTspl = (canvas, {
   appendBytes(bytes, encodeAscii(`BITMAP 0,0,${widthBytes},${labelHeight},0,`));
   appendBytes(bytes, bitmap);
   appendBytes(bytes, encodeAscii('\r\nPRINT 1,1\r\n'));
+  if (postPrintDelayMs > 0) {
+    appendBytes(bytes, encodeAscii(`DELAY ${Math.round(postPrintDelayMs)}\r\n`));
+  }
 
   return bytes;
 };
@@ -538,6 +542,7 @@ const imageToTspl = async (sticker, {
   heightMm = 30,
   threshold = 180,
   invertBitmap = true,
+  postPrintDelayMs = 0,
 } = {}) => {
   const image = await loadImage(imageSrc(sticker));
   const canvas = document.createElement('canvas');
@@ -564,6 +569,7 @@ const imageToTspl = async (sticker, {
     heightMm,
     threshold,
     invertBitmap,
+    postPrintDelayMs,
   });
 };
 
@@ -748,6 +754,7 @@ const printTrbxStickersDirect40x30 = async () => {
         widthMm: 40,
         heightMm: 30,
         threshold: 190,
+        postPrintDelayMs: 700,
       }));
     }
     await postRawPrint(new Uint8Array(bytes), labelPrinterName);
