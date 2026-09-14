@@ -380,6 +380,27 @@ const imageSrc = (sticker) => {
 
 const trbxStickerIdentity = (sticker) => String(sticker?.barcode ?? sticker?.file_content ?? '').trim();
 
+const sha256Text = async (value) => {
+  const bytes = new TextEncoder().encode(String(value ?? ''));
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+
+  return Array.from(new Uint8Array(digest))
+    .map(byte => byte.toString(16).padStart(2, '0'))
+    .join('');
+};
+
+const logTrbxStickerDiagnostics = async (stickers) => {
+  const rows = await Promise.all(stickers.map(async sticker => ({
+    box: sticker?.box_number ?? null,
+    id: sticker?.wb_trbx_id ?? null,
+    barcode: sticker?.barcode ?? null,
+    fileLength: String(sticker?.file_content ?? '').length,
+    fileHash: (await sha256Text(sticker?.file_content)).slice(0, 12),
+  })));
+
+  console.table(rows);
+};
+
 const ensureUniqueTrbxStickers = (stickers) => {
   const seen = new Map();
 
@@ -713,6 +734,7 @@ const printTrbxStickersDirect40x30 = async () => {
       throw new Error('Нет сохранённых QR грузомест. Сначала нажмите "Подготовить короба".');
     }
     ensureUniqueTrbxStickers(stickers);
+    await logTrbxStickerDiagnostics(stickers);
 
     const bytes = [];
     for (const sticker of stickers) {

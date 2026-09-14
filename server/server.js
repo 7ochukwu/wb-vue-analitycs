@@ -1,6 +1,7 @@
 import express from 'express';
 import axios from 'axios';
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -50,6 +51,43 @@ const getPrinterStatus = async (printer) => {
     };
 };
 
+const bitmapDiagnostics = (buffer) => {
+    const marker = Buffer.from('BITMAP ');
+    const result = [];
+    let offset = 0;
+
+    while ((offset = buffer.indexOf(marker, offset)) !== -1) {
+        let cursor = offset;
+        let commas = 0;
+
+        while (cursor < buffer.length && commas < 5) {
+            if (buffer[cursor] === 44) {
+                commas += 1;
+            }
+            cursor += 1;
+        }
+
+        if (commas < 5) break;
+
+        const header = buffer.slice(offset, cursor).toString('ascii');
+        const match = header.match(/^BITMAP\\s+\\d+,\\d+,(\\d+),(\\d+),\\d+,$/);
+        if (!match) {
+            offset = cursor;
+            continue;
+        }
+
+        const byteLength = Number(match[1]) * Number(match[2]);
+        const bitmap = buffer.slice(cursor, cursor + byteLength);
+        result.push({
+            bytes: bitmap.length,
+            hash: createHash('sha256').update(bitmap).digest('hex').slice(0, 12),
+        });
+        offset = cursor + byteLength;
+    }
+
+    return result;
+};
+
 app.use(express.static(publicPath));
 app.use(express.json());
 app.use('/api/print/raw', express.raw({
@@ -94,6 +132,19 @@ app.post('/api/print/raw', async (req, res) => {
         await writeFile(spoolPath, req.body);
     } catch (error) {
         return res.status(500).json({error: error.message});
+    }
+
+    const bitmaps = bitmapDiagnostics(req.body);
+    if (bitmaps.length > 0) {
+        console.log('raw print', {
+            printer,
+            bytes: req.body.length,
+            bitmaps: bitmaps.map((bitmap, index) => ({
+                index: index + 1,
+                bytes: bitmap.bytes,
+                hash: bitmap.hash,
+            })),
+        });
     }
 
     const lp = spawn('/usr/bin/lp', ['-d', printer, '-o', 'raw', spoolPath], {
