@@ -26,6 +26,8 @@ const productBarcodeDrawerOpen = ref(false);
 const activeDetailMode = ref('new-orders');
 const currentTimestamp = ref(Date.now());
 let elapsedTimer = null;
+const labelPrinterName = 'Xprinter_XP_DT426B';
+const trbxPrinterName = 'Xprinter_TRBX_58x40';
 
 const latestSupplies = computed(() => dashboard.value?.latest_supplies ?? []);
 const newOrders = computed(() => dashboard.value?.new_orders ?? []);
@@ -237,29 +239,36 @@ const checkSupplyStatus = async () => {
   }
 };
 
-const checkPrintService = async () => {
+const checkPrintService = async (printerKey = 'label') => {
   printServiceLoading.value = true;
   try {
     const response = await fetch('/api/print/status', {
       cache: 'no-store',
     });
     const data = await response.json().catch(() => ({}));
+    const printer = data?.printers?.[printerKey];
     const labelPrinter = data?.printers?.label;
+    const trbxPrinter = data?.printers?.trbx;
 
-    if (!response.ok || !data?.ok || !labelPrinter?.available) {
+    if (!response.ok || !printer?.available) {
       printService.value = {
         level: 'error',
         title: 'Печать недоступна',
-        message: labelPrinter?.state || data?.error || 'Print-service отвечает, но очередь Xprinter недоступна.',
+        message: printer?.state || data?.error || 'Print-service отвечает, но нужная очередь Xprinter недоступна.',
       };
 
       return false;
     }
 
+    const printerSummary = [
+      labelPrinter ? `40×30: ${labelPrinter.available ? 'готов' : 'недоступен'}` : '',
+      trbxPrinter ? `58×40: ${trbxPrinter.available ? 'готов' : 'недоступен'}` : '',
+    ].filter(Boolean).join(' · ');
+
     printService.value = {
       level: 'ok',
       title: 'Печать доступна',
-      message: `${labelPrinter.name}: ${labelPrinter.state || 'очередь готова'}`,
+      message: printerSummary || `${printer.name}: ${printer.state || 'очередь готова'}`,
     };
 
     return true;
@@ -276,8 +285,8 @@ const checkPrintService = async () => {
   }
 };
 
-const ensurePrintService = async () => {
-  if (await checkPrintService()) {
+const ensurePrintService = async (printerKey = 'label') => {
+  if (await checkPrintService(printerKey)) {
     return true;
   }
 
@@ -368,6 +377,23 @@ const imageSrc = (sticker) => {
   const content = String(sticker?.file_content ?? '');
   if (type === 'svg') return `data:image/svg+xml;base64,${content}`;
   return `data:image/png;base64,${content}`;
+};
+
+const trbxStickerIdentity = (sticker) => String(sticker?.barcode ?? sticker?.file_content ?? '').trim();
+
+const ensureUniqueTrbxStickers = (stickers) => {
+  const seen = new Map();
+
+  for (const sticker of stickers) {
+    const identity = trbxStickerIdentity(sticker);
+    if (identity === '') continue;
+
+    if (seen.has(identity)) {
+      throw new Error(`WB вернул одинаковый QR для коробов ${seen.get(identity)} и ${sticker?.box_number ?? '?'}`);
+    }
+
+    seen.set(identity, sticker?.box_number ?? '?');
+  }
 };
 
 const loadImage = (src) => new Promise((resolve, reject) => {
@@ -647,7 +673,7 @@ const printOrderStickersDirect = async () => {
     }
 
     const payload = await buildTsplBatch(stickers, { grouped: true });
-    const printResponse = await fetch('/api/print/raw?printer=Xprinter_XP_DT426B', {
+    const printResponse = await fetch(`/api/print/raw?printer=${encodeURIComponent(labelPrinterName)}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/octet-stream',
@@ -666,14 +692,14 @@ const printOrderStickersDirect = async () => {
   }
 };
 
-const printTrbxStickersDirect40x30 = async () => {
+const printTrbxStickersDirect58x40 = async () => {
   if (!selectedSupplyId.value) return;
   if (qrPrintBlockedReason.value) {
     errorMessage.value = qrPrintBlockedReason.value;
     return;
   }
 
-  if (!await ensurePrintService()) return;
+  if (!await ensurePrintService('trbx')) return;
 
   trbxDirectPrintLoading.value = true;
   errorMessage.value = '';
@@ -683,19 +709,20 @@ const printTrbxStickersDirect40x30 = async () => {
     if (stickers.length === 0) {
       throw new Error('Нет сохранённых QR грузомест. Сначала нажмите "Подготовить короба".');
     }
+    ensureUniqueTrbxStickers(stickers);
 
     const bytes = [];
     for (const sticker of stickers) {
       appendBytes(bytes, await imageToTspl(sticker, {
-        labelWidth: 320,
-        labelHeight: 240,
-        widthMm: 40,
-        heightMm: 30,
+        labelWidth: 464,
+        labelHeight: 320,
+        widthMm: 58,
+        heightMm: 40,
         threshold: 190,
       }));
     }
 
-    const printResponse = await fetch('/api/print/raw?printer=Xprinter_XP_DT426B', {
+    const printResponse = await fetch(`/api/print/raw?printer=${encodeURIComponent(trbxPrinterName)}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/octet-stream',
@@ -724,7 +751,21 @@ const openPrintWindow = (title, body, style = '') => {
   printWindow.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${htmlEscape(title)}</title><style>${style}</style></head><body>${body}</body></html>`);
   printWindow.document.close();
   printWindow.focus();
-  setTimeout(() => printWindow.print(), 250);
+  const images = Array.from(printWindow.document.images);
+  const imagesReady = images.map(image => {
+    if (image.complete) {
+      return Promise.resolve();
+    }
+
+    return new Promise(resolve => {
+      image.onload = resolve;
+      image.onerror = resolve;
+    });
+  });
+
+  Promise.all(imagesReady).finally(() => {
+    setTimeout(() => printWindow.print(), 100);
+  });
 };
 
 const openProductBarcodeDrawer = () => {
@@ -795,7 +836,8 @@ const printTrbxStickers = async () => {
   try {
     const response = await api.get(`/api/fbs/supplies/${selectedSupplyId.value}/trbx-stickers`);
     const stickers = response.data?.stickers ?? [];
-    const body = stickers.map(sticker => `<section class="label"><div class="box">Короб ${htmlEscape(sticker.box_number)}</div><img src="${imageSrc(sticker)}" alt="${htmlEscape(sticker.wb_trbx_id)}"></section>`).join('');
+    ensureUniqueTrbxStickers(stickers);
+    const body = stickers.map(sticker => `<section class="label"><div class="box">Короб ${htmlEscape(sticker.box_number)} · ${htmlEscape(sticker.barcode || sticker.wb_trbx_id)}</div><img src="${imageSrc(sticker)}" alt="${htmlEscape(sticker.barcode || sticker.wb_trbx_id)}"></section>`).join('');
     openPrintWindow('QR грузомест WB', body, '@page{size:58mm 40mm;margin:0}body{margin:0}.label{width:58mm;height:40mm;page-break-after:always;display:flex;flex-direction:column;align-items:center;justify-content:center;overflow:hidden}.box{font:700 9px Arial,sans-serif;margin-bottom:1mm}.label img{width:58mm;height:35mm;object-fit:contain}');
   } catch (error) {
     errorMessage.value = getErrorText(error);
@@ -1066,9 +1108,9 @@ onUnmounted(() => {
                 type="button"
                 :disabled="qrPrintDisabled"
                 :title="qrPrintBlockedReason || null"
-                @click="printTrbxStickersDirect40x30"
+                @click="printTrbxStickersDirect58x40"
               >
-                {{ trbxDirectPrintLoading ? 'Печатаем QR...' : 'QR коробов на Xprinter 40×30' }}
+                {{ trbxDirectPrintLoading ? 'Печатаем QR...' : 'QR коробов на Xprinter 58×40' }}
               </button>
               <button
                 type="button"
