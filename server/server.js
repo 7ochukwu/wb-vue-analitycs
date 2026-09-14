@@ -90,7 +90,7 @@ const bitmapDiagnostics = (buffer) => {
 };
 
 app.use(express.static(publicPath));
-app.use(express.json({limit: '50mb'}));
+app.use(express.json());
 app.use('/api/print/raw', express.raw({
     type: 'application/octet-stream',
     limit: '50mb',
@@ -112,80 +112,105 @@ app.get('/api/print/status', async (req, res) => {
     });
 });
 
+const collectBitmapHashes = (job) => {
+    const hashes = [];
+    const documents = Array.isArray(job?.documents) ? job.documents : [];
+
+    if (documents.length > 0) {
+        for (const document of documents) {
+            for (const bitmap of document?.bitmaps ?? []) {
+                if (bitmap?.hash) hashes.push(bitmap.hash);
+            }
+        }
+
+        return hashes;
+    }
+
+    for (const bitmap of job?.bitmaps ?? []) {
+        if (bitmap?.hash) hashes.push(bitmap.hash);
+    }
+
+    return hashes;
+};
+
 app.get('/api/print/last-jobs', (req, res) => {
+    const jobs = lastPrintJobs.map((job, index) => ({
+        ...job,
+        jobIndex: index + 1,
+        bitmapHashes: collectBitmapHashes(job),
+    }));
+
+    const totalBitmapCounts = new Map();
+    for (const job of jobs) {
+        for (const hash of job.bitmapHashes) {
+            totalBitmapCounts.set(hash, (totalBitmapCounts.get(hash) ?? 0) + 1);
+        }
+    }
+
+    const duplicateHashes = [...totalBitmapCounts.entries()]
+        .filter(([, count]) => count > 1)
+        .map(([hash]) => hash);
+
+    const enrichedJobs = jobs.map(job => {
+        const duplicateBitmapHashes = [...new Set(job.bitmapHashes)]
+            .filter(hash => duplicateHashes.includes(hash));
+
+        return {
+            ...job,
+            uniqueBitmapCount: new Set(job.bitmapHashes).size,
+            duplicateBitmapHashes,
+            duplicateBitmaps: duplicateBitmapHashes.length > 0,
+        };
+    });
+
     return res.json({
-        jobs: lastPrintJobs,
+        duplicateDetected: duplicateHashes.length > 0,
+        duplicateHashes,
+        jobs: enrichedJobs,
     });
 });
 
-const resolvePrinter = (value) => {
-    const printer = String(value || LABEL_PRINTER_NAME).trim();
+app.post('/api/print/raw', async (req, res) => {
+    const printer = String(req.query.printer || LABEL_PRINTER_NAME).trim();
     const allowedPrinters = new Set([LABEL_PRINTER_NAME, TRBX_PRINTER_NAME]);
 
     if (!allowedPrinters.has(printer)) {
-        return null;
+        return res.status(400).json({error: 'Недопустимый принтер'});
     }
 
-    return printer;
-};
-
-const makeSpoolPath = () => path.join(
-    os.tmpdir(),
-    `print-${Date.now()}-${process.pid}-${Math.random().toString(16).slice(2)}.raw`
-);
-
-const joinBuffersWithDelay = (buffers, delayMs = 0) => {
-    const delay = Math.max(0, Math.round(Number(delayMs) || 0));
-    if (delay === 0 || buffers.length <= 1) {
-        return Buffer.concat(buffers);
+    if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+        return res.status(400).json({error: 'Пустые данные печати'});
     }
 
-    const delayCommand = Buffer.from(`\r\nDELAY ${delay}\r\n`, 'ascii');
-    const parts = [];
+    const spoolPath = path.join(
+        os.tmpdir(),
+        `print-${Date.now()}-${process.pid}-${Math.random().toString(16).slice(2)}.raw`
+    );
 
-    buffers.forEach((buffer, index) => {
-        parts.push(buffer);
-        if (index < buffers.length - 1) {
-            parts.push(delayCommand);
-        }
-    });
+    try {
+        await writeFile(spoolPath, req.body);
+    } catch (error) {
+        return res.status(500).json({error: error.message});
+    }
 
-    return Buffer.concat(parts);
-};
-
-const rememberDiagnostics = (printer, buffers) => {
-    const documents = buffers.map((buffer, index) => {
-        const bitmaps = bitmapDiagnostics(buffer).map((bitmap, bitmapIndex) => ({
-            index: bitmapIndex + 1,
-            bytes: bitmap.bytes,
-            hash: bitmap.hash,
-        }));
-
-        return {
-            index: index + 1,
-            bytes: buffer.length,
-            rawHash: createHash('sha256').update(buffer).digest('hex').slice(0, 12),
-            bitmapCount: bitmaps.length,
-            bitmaps,
-        };
-    });
+    const bitmaps = bitmapDiagnostics(req.body).map((bitmap, index) => ({
+        index: index + 1,
+        bytes: bitmap.bytes,
+        hash: bitmap.hash,
+    }));
     const diagnostics = {
         at: new Date().toISOString(),
         printer,
-        bytes: buffers.reduce((sum, buffer) => sum + buffer.length, 0),
-        documentCount: documents.length,
-        documents,
+        bytes: req.body.length,
+        rawHash: createHash('sha256').update(req.body).digest('hex').slice(0, 12),
+        bitmapCount: bitmaps.length,
+        bitmaps,
     };
-
     lastPrintJobs.unshift(diagnostics);
     lastPrintJobs.splice(10);
     console.log('raw print', diagnostics);
 
-    return diagnostics;
-};
-
-const submitSpoolFiles = (printer, spoolPaths, onDone) => {
-    const lp = spawn('/usr/bin/lp', ['-d', printer, '-o', 'raw', ...spoolPaths], {
+    const lp = spawn('/usr/bin/lp', ['-d', printer, '-o', 'raw', spoolPath], {
         stdio: ['ignore', 'pipe', 'pipe'],
     });
 
@@ -198,101 +223,22 @@ const submitSpoolFiles = (printer, spoolPaths, onDone) => {
         stderr += chunk.toString();
     });
     lp.on('error', error => {
-        Promise.all(spoolPaths.map(spoolPath => rm(spoolPath, {force: true}))).catch(() => {});
-        onDone(error);
+        rm(spoolPath, {force: true}).catch(() => {});
+        return res.status(500).json({error: error.message});
     });
     lp.on('close', code => {
-        Promise.all(spoolPaths.map(spoolPath => rm(spoolPath, {force: true}))).catch(() => {});
+        rm(spoolPath, {force: true}).catch(() => {});
         if (code !== 0) {
-            onDone(new Error(stderr || `lp завершился с кодом ${code}`));
-            return;
-        }
-
-        onDone(null, stdout.trim());
-    });
-};
-
-app.post('/api/print/raw-batch', async (req, res) => {
-    const printer = resolvePrinter(req.body?.printer || req.query.printer);
-    if (printer === null) {
-        return res.status(400).json({error: 'Недопустимый принтер'});
-    }
-
-    const jobs = Array.isArray(req.body?.jobs) ? req.body.jobs : [];
-    const buffers = jobs
-        .map(job => Buffer.from(String(job ?? ''), 'base64'))
-        .filter(buffer => buffer.length > 0);
-
-    if (buffers.length === 0) {
-        return res.status(400).json({error: 'Пустые данные печати'});
-    }
-
-    const mode = req.body?.mode === 'concat' ? 'concat' : 'files';
-    const betweenDelayMs = Math.max(0, Math.min(5000, Math.round(Number(req.body?.betweenDelayMs) || 0)));
-    const spoolBuffers = mode === 'concat'
-        ? [joinBuffersWithDelay(buffers, betweenDelayMs)]
-        : buffers;
-    const spoolPaths = spoolBuffers.map(() => makeSpoolPath());
-
-    try {
-        await Promise.all(spoolPaths.map((spoolPath, index) => writeFile(spoolPath, spoolBuffers[index])));
-    } catch (error) {
-        await Promise.all(spoolPaths.map(spoolPath => rm(spoolPath, {force: true}))).catch(() => {});
-        return res.status(500).json({error: error.message});
-    }
-
-    const diagnostics = rememberDiagnostics(printer, buffers);
-    diagnostics.mode = mode;
-    diagnostics.betweenDelayMs = betweenDelayMs;
-    diagnostics.submittedFileCount = spoolPaths.length;
-
-    submitSpoolFiles(printer, spoolPaths, (error, output = '') => {
-        if (error) {
-            return res.status(500).json({error: error.message});
-        }
-
-        return res.json({
-            ok: true,
-            printer,
-            bytes: diagnostics.bytes,
-            documents: diagnostics.documents,
-            output,
-        });
-    });
-});
-
-app.post('/api/print/raw', async (req, res) => {
-    const printer = resolvePrinter(req.query.printer);
-    if (printer === null) {
-        return res.status(400).json({error: 'Недопустимый принтер'});
-    }
-
-    if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
-        return res.status(400).json({error: 'Пустые данные печати'});
-    }
-
-    const spoolPath = makeSpoolPath();
-
-    try {
-        await writeFile(spoolPath, req.body);
-    } catch (error) {
-        return res.status(500).json({error: error.message});
-    }
-
-    const diagnostics = rememberDiagnostics(printer, [req.body]);
-
-    submitSpoolFiles(printer, [spoolPath], (error, output = '') => {
-        if (error) {
-            return res.status(500).json({error: error.message});
+            return res.status(500).json({error: stderr || `lp завершился с кодом ${code}`});
         }
 
         return res.json({
             ok: true,
             printer,
             bytes: req.body.length,
-            rawHash: diagnostics.documents[0]?.rawHash ?? null,
-            bitmaps: diagnostics.documents[0]?.bitmaps ?? [],
-            output,
+            rawHash: diagnostics.rawHash,
+            bitmaps,
+            output: stdout.trim(),
         });
     });
 });

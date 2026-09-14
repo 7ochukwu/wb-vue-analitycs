@@ -704,46 +704,6 @@ const postRawPrint = async (payload, printerName) => {
   }
 };
 
-const bytesToBase64 = (payload) => {
-  let binary = '';
-  const chunkSize = 0x8000;
-
-  for (let offset = 0; offset < payload.length; offset += chunkSize) {
-    const chunk = payload.subarray(offset, offset + chunkSize);
-    binary += String.fromCharCode(...chunk);
-  }
-
-  return btoa(binary);
-};
-
-const postRawPrintBatch = async (payloads, printerName, options = {}) => {
-  const printResponse = await fetch('/api/print/raw-batch', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      printer: printerName,
-      mode: options.mode,
-      betweenDelayMs: options.betweenDelayMs,
-      jobs: payloads.map(payload => bytesToBase64(payload)),
-    }),
-  });
-
-  const result = await printResponse.json().catch(() => ({}));
-  if (!printResponse.ok) {
-    throw new Error(result?.error || 'Локальная печать не выполнена');
-  }
-
-  if (result?.documents?.length) {
-    console.table(result.documents.map(document => ({
-      index: document.index,
-      rawHash: document.rawHash,
-      bitmapHash: document.bitmaps?.[0]?.hash ?? null,
-    })));
-  }
-};
-
 const printOrderStickersDirect = async () => {
   if (!selectedSupplyId.value) return;
   if (!await ensurePrintService()) return;
@@ -793,10 +753,7 @@ const printTrbxStickersDirect40x30 = async () => {
       heightMm: 30,
       threshold: 190,
     })));
-    await postRawPrintBatch(payloads.map(payload => new Uint8Array(payload)), labelPrinterName, {
-      mode: 'concat',
-      betweenDelayMs: 1200,
-    });
+    await Promise.all(payloads.map(payload => postRawPrint(new Uint8Array(payload), labelPrinterName)));
   } catch (error) {
     errorMessage.value = getErrorText(error);
   } finally {
