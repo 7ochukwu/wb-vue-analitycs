@@ -716,7 +716,7 @@ const bytesToBase64 = (payload) => {
   return btoa(binary);
 };
 
-const postRawPrintBatch = async (payloads, printerName) => {
+const postRawPrintBatch = async (payloads, printerName, options = {}) => {
   const printResponse = await fetch('/api/print/raw-batch', {
     method: 'POST',
     headers: {
@@ -724,6 +724,8 @@ const postRawPrintBatch = async (payloads, printerName) => {
     },
     body: JSON.stringify({
       printer: printerName,
+      mode: options.mode,
+      betweenDelayMs: options.betweenDelayMs,
       jobs: payloads.map(payload => bytesToBase64(payload)),
     }),
   });
@@ -791,7 +793,10 @@ const printTrbxStickersDirect40x30 = async () => {
       heightMm: 30,
       threshold: 190,
     })));
-    await postRawPrintBatch(payloads.map(payload => new Uint8Array(payload)), labelPrinterName);
+    await postRawPrintBatch(payloads.map(payload => new Uint8Array(payload)), labelPrinterName, {
+      mode: 'concat',
+      betweenDelayMs: 1200,
+    });
   } catch (error) {
     errorMessage.value = getErrorText(error);
   } finally {

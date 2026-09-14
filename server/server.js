@@ -134,6 +134,25 @@ const makeSpoolPath = () => path.join(
     `print-${Date.now()}-${process.pid}-${Math.random().toString(16).slice(2)}.raw`
 );
 
+const joinBuffersWithDelay = (buffers, delayMs = 0) => {
+    const delay = Math.max(0, Math.round(Number(delayMs) || 0));
+    if (delay === 0 || buffers.length <= 1) {
+        return Buffer.concat(buffers);
+    }
+
+    const delayCommand = Buffer.from(`\r\nDELAY ${delay}\r\n`, 'ascii');
+    const parts = [];
+
+    buffers.forEach((buffer, index) => {
+        parts.push(buffer);
+        if (index < buffers.length - 1) {
+            parts.push(delayCommand);
+        }
+    });
+
+    return Buffer.concat(parts);
+};
+
 const rememberDiagnostics = (printer, buffers) => {
     const documents = buffers.map((buffer, index) => {
         const bitmaps = bitmapDiagnostics(buffer).map((bitmap, bitmapIndex) => ({
@@ -208,16 +227,24 @@ app.post('/api/print/raw-batch', async (req, res) => {
         return res.status(400).json({error: 'Пустые данные печати'});
     }
 
-    const spoolPaths = buffers.map(() => makeSpoolPath());
+    const mode = req.body?.mode === 'concat' ? 'concat' : 'files';
+    const betweenDelayMs = Math.max(0, Math.min(5000, Math.round(Number(req.body?.betweenDelayMs) || 0)));
+    const spoolBuffers = mode === 'concat'
+        ? [joinBuffersWithDelay(buffers, betweenDelayMs)]
+        : buffers;
+    const spoolPaths = spoolBuffers.map(() => makeSpoolPath());
 
     try {
-        await Promise.all(spoolPaths.map((spoolPath, index) => writeFile(spoolPath, buffers[index])));
+        await Promise.all(spoolPaths.map((spoolPath, index) => writeFile(spoolPath, spoolBuffers[index])));
     } catch (error) {
         await Promise.all(spoolPaths.map(spoolPath => rm(spoolPath, {force: true}))).catch(() => {});
         return res.status(500).json({error: error.message});
     }
 
     const diagnostics = rememberDiagnostics(printer, buffers);
+    diagnostics.mode = mode;
+    diagnostics.betweenDelayMs = betweenDelayMs;
+    diagnostics.submittedFileCount = spoolPaths.length;
 
     submitSpoolFiles(printer, spoolPaths, (error, output = '') => {
         if (error) {
