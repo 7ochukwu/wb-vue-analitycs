@@ -184,8 +184,24 @@ app.get('/api/print/last-jobs', (req, res) => {
     });
 });
 
+const waitForQueueDrain = async (printer, timeoutMs = 20000) => {
+    const startedAt = Date.now();
+
+    while (Date.now() - startedAt < timeoutMs) {
+        const queue = await runCommand('/usr/bin/lpstat', ['-o', printer]);
+        if (!queue.ok || queue.stdout.trim() === '') {
+            return true;
+        }
+
+        await new Promise(resolve => setTimeout(resolve, 200));
+    }
+
+    return false;
+};
+
 app.post('/api/print/raw', async (req, res) => {
     const printer = String(req.query.printer || LABEL_PRINTER_NAME).trim();
+    const waitForPrint = req.query.wait === '1' || req.query.wait === 'true';
     const allowedPrinters = new Set([LABEL_PRINTER_NAME, TRBX_PRINTER_NAME]);
 
     if (!allowedPrinters.has(printer)) {
@@ -240,11 +256,13 @@ app.post('/api/print/raw', async (req, res) => {
         rm(spoolPath, {force: true}).catch(() => {});
         return res.status(500).json({error: error.message});
     });
-    lp.on('close', code => {
+    lp.on('close', async code => {
         rm(spoolPath, {force: true}).catch(() => {});
         if (code !== 0) {
             return res.status(500).json({error: stderr || `lp завершился с кодом ${code}`});
         }
+
+        const drained = waitForPrint ? await waitForQueueDrain(printer) : true;
 
         return res.json({
             ok: true,
@@ -252,6 +270,8 @@ app.post('/api/print/raw', async (req, res) => {
             bytes: req.body.length,
             rawHash: diagnostics.rawHash,
             bitmaps,
+            waited: waitForPrint,
+            drained,
             output: stdout.trim(),
         });
     });

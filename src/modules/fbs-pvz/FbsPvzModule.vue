@@ -580,30 +580,6 @@ const stickerToTspl = async (sticker) => imageToTspl(sticker, {
   heightMm: 30,
 });
 
-const buildTrbxTsplBatch = async (stickers, {
-  labelWidth = 320,
-  labelHeight = 240,
-  widthMm = 40,
-  heightMm = 30,
-  threshold = 190,
-  betweenDelayMs = 0,
-} = {}) => {
-  const bytes = [];
-
-  for (const sticker of stickers) {
-    appendBytes(bytes, await imageToTspl(sticker, {
-      labelWidth,
-      labelHeight,
-      widthMm,
-      heightMm,
-      threshold,
-      postPrintDelayMs: betweenDelayMs,
-    }));
-  }
-
-  return new Uint8Array(bytes);
-};
-
 const separatorToTspl = (group, mode) => {
   const title = mode === 'start' ? 'START GROUP' : 'END GROUP';
   const article = normalizePrintText(group?.article, 'NO-ARTICLE');
@@ -709,8 +685,8 @@ const buildTsplBatch = async (stickers, { grouped = true } = {}) => {
   return new Uint8Array(bytes);
 };
 
-const postRawPrint = async (payload, printerName) => {
-  const printResponse = await fetch(`/api/print/raw?printer=${encodeURIComponent(printerName)}`, {
+const postRawPrint = async (payload, printerName, { wait = false } = {}) => {
+  const printResponse = await fetch(`/api/print/raw?printer=${encodeURIComponent(printerName)}${wait ? '&wait=1' : ''}`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/octet-stream',
@@ -770,15 +746,16 @@ const printTrbxStickersDirect40x30 = async () => {
     ensureUniqueTrbxStickers(stickers);
     await logTrbxStickerDiagnostics(stickers);
 
-    const payload = await buildTrbxTsplBatch(stickers, {
-      labelWidth: 320,
-      labelHeight: 240,
-      widthMm: 40,
-      heightMm: 30,
-      threshold: 190,
-      betweenDelayMs: 500,
-    });
-    await postRawPrint(payload, labelPrinterName);
+    for (const sticker of stickers) {
+      const payload = await imageToTspl(sticker, {
+        labelWidth: 320,
+        labelHeight: 240,
+        widthMm: 40,
+        heightMm: 30,
+        threshold: 190,
+      });
+      await postRawPrint(new Uint8Array(payload), labelPrinterName, { wait: true });
+    }
   } catch (error) {
     errorMessage.value = getErrorText(error);
   } finally {
