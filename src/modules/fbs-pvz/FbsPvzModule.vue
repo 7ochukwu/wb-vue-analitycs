@@ -776,6 +776,7 @@ const printTrbxStickersDirect40x30 = async () => {
       widthMm: 40,
       heightMm: 30,
       threshold: 190,
+      betweenDelayMs: 500,
     });
     await postRawPrint(payload, labelPrinterName);
   } catch (error) {
