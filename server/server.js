@@ -134,36 +134,50 @@ const collectBitmapHashes = (job) => {
 };
 
 app.get('/api/print/last-jobs', (req, res) => {
+    const printSessionWindowMs = 5000;
     const jobs = lastPrintJobs.map((job, index) => ({
         ...job,
         jobIndex: index + 1,
         bitmapHashes: collectBitmapHashes(job),
     }));
 
-    const totalBitmapCounts = new Map();
-    for (const job of jobs) {
-        for (const hash of job.bitmapHashes) {
-            totalBitmapCounts.set(hash, (totalBitmapCounts.get(hash) ?? 0) + 1);
-        }
-    }
+    const jobTime = (job) => {
+        const time = new Date(job?.at ?? 0).getTime();
 
-    const duplicateHashes = [...totalBitmapCounts.entries()]
-        .filter(([, count]) => count > 1)
-        .map(([hash]) => hash);
+        return Number.isFinite(time) ? time : 0;
+    };
 
     const enrichedJobs = jobs.map(job => {
-        const duplicateBitmapHashes = [...new Set(job.bitmapHashes)]
-            .filter(hash => duplicateHashes.includes(hash));
+        const ownCounts = new Map();
+        for (const hash of job.bitmapHashes) {
+            ownCounts.set(hash, (ownCounts.get(hash) ?? 0) + 1);
+        }
+
+        const nearbyHashes = new Set();
+        for (const other of jobs) {
+            if (other === job) continue;
+            if (Math.abs(jobTime(other) - jobTime(job)) > printSessionWindowMs) continue;
+            for (const hash of other.bitmapHashes) nearbyHashes.add(hash);
+        }
+
+        const duplicateBitmapHashes = [...new Set(job.bitmapHashes)].filter(hash =>
+            (ownCounts.get(hash) ?? 0) > 1 || nearbyHashes.has(hash)
+        );
 
         return {
             ...job,
-            uniqueBitmapCount: new Set(job.bitmapHashes).size,
+            uniqueBitmapCount: ownCounts.size,
             duplicateBitmapHashes,
             duplicateBitmaps: duplicateBitmapHashes.length > 0,
         };
     });
 
+    const duplicateHashes = [...new Set(
+        enrichedJobs.flatMap(job => job.duplicateBitmapHashes)
+    )];
+
     return res.json({
+        printSessionWindowMs,
         duplicateDetected: duplicateHashes.length > 0,
         duplicateHashes,
         jobs: enrichedJobs,
