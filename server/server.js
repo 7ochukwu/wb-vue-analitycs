@@ -1,6 +1,8 @@
 import express from 'express';
 import axios from 'axios';
 import { spawn } from 'node:child_process';
+import { rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -71,7 +73,7 @@ app.get('/api/print/status', async (req, res) => {
     });
 });
 
-app.post('/api/print/raw', (req, res) => {
+app.post('/api/print/raw', async (req, res) => {
     const printer = String(req.query.printer || LABEL_PRINTER_NAME).trim();
     const allowedPrinters = new Set([LABEL_PRINTER_NAME, TRBX_PRINTER_NAME]);
 
@@ -83,8 +85,19 @@ app.post('/api/print/raw', (req, res) => {
         return res.status(400).json({error: 'Пустые данные печати'});
     }
 
-    const lp = spawn('/usr/bin/lp', ['-d', printer, '-o', 'raw'], {
-        stdio: ['pipe', 'pipe', 'pipe'],
+    const spoolPath = path.join(
+        os.tmpdir(),
+        `print-${Date.now()}-${process.pid}-${Math.random().toString(16).slice(2)}.raw`
+    );
+
+    try {
+        await writeFile(spoolPath, req.body);
+    } catch (error) {
+        return res.status(500).json({error: error.message});
+    }
+
+    const lp = spawn('/usr/bin/lp', ['-d', printer, '-o', 'raw', spoolPath], {
+        stdio: ['ignore', 'pipe', 'pipe'],
     });
 
     let stdout = '';
@@ -96,9 +109,11 @@ app.post('/api/print/raw', (req, res) => {
         stderr += chunk.toString();
     });
     lp.on('error', error => {
+        rm(spoolPath, {force: true}).catch(() => {});
         return res.status(500).json({error: error.message});
     });
     lp.on('close', code => {
+        rm(spoolPath, {force: true}).catch(() => {});
         if (code !== 0) {
             return res.status(500).json({error: stderr || `lp завершился с кодом ${code}`});
         }
@@ -110,8 +125,6 @@ app.post('/api/print/raw', (req, res) => {
             output: stdout.trim(),
         });
     });
-
-    lp.stdin.end(req.body);
 });
 
 // Ваш код обработки запросов

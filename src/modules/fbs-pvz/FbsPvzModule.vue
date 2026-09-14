@@ -248,14 +248,12 @@ const checkPrintService = async (printerKey = 'label') => {
     const printer = data?.printers?.[printerKey];
     const labelPrinter = data?.printers?.label;
     const trbxPrinter = data?.printers?.trbx;
-    const legacyServiceAvailable = response.ok && data?.ok === true && !data?.printers;
-    const targetPrinterAvailable = Boolean(printer?.available) || legacyServiceAvailable;
 
-    if (!response.ok || !targetPrinterAvailable) {
+    if (!response.ok) {
       printService.value = {
         level: 'error',
         title: 'Печать недоступна',
-        message: printer?.state || data?.error || `Очередь ${labelPrinterName} недоступна. Проверьте принтер 40×30 в macOS.`,
+        message: data?.error || 'Print-service ответил ошибкой.',
       };
 
       return false;
@@ -268,7 +266,7 @@ const checkPrintService = async (printerKey = 'label') => {
 
     printService.value = {
       level: 'ok',
-      title: 'Печать доступна',
+      title: printer?.available === false ? 'Print-service отвечает' : 'Печать доступна',
       message: printerSummary || `${printer?.name || labelPrinterName}: ${printer?.state || 'очередь готова'}`,
     };
 
