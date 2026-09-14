@@ -714,16 +714,17 @@ const printTrbxStickersDirect40x30 = async () => {
     }
     ensureUniqueTrbxStickers(stickers);
 
+    const bytes = [];
     for (const sticker of stickers) {
-      const payload = await imageToTspl(sticker, {
+      appendBytes(bytes, await imageToTspl(sticker, {
         labelWidth: 320,
         labelHeight: 240,
         widthMm: 40,
         heightMm: 30,
         threshold: 190,
-      });
-      await postRawPrint(new Uint8Array(payload), labelPrinterName);
+      }));
     }
+    await postRawPrint(new Uint8Array(bytes), labelPrinterName);
   } catch (error) {
     errorMessage.value = getErrorText(error);
   } finally {
