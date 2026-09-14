@@ -27,7 +27,6 @@ const activeDetailMode = ref('new-orders');
 const currentTimestamp = ref(Date.now());
 let elapsedTimer = null;
 const labelPrinterName = 'Xprinter_XP_DT426B';
-const trbxPrinterName = 'Xprinter_TRBX_58x40';
 
 const latestSupplies = computed(() => dashboard.value?.latest_supplies ?? []);
 const newOrders = computed(() => dashboard.value?.new_orders ?? []);
@@ -692,14 +691,14 @@ const printOrderStickersDirect = async () => {
   }
 };
 
-const printTrbxStickersDirect58x40 = async () => {
+const printTrbxStickersDirect40x30 = async () => {
   if (!selectedSupplyId.value) return;
   if (qrPrintBlockedReason.value) {
     errorMessage.value = qrPrintBlockedReason.value;
     return;
   }
 
-  if (!await ensurePrintService('trbx')) return;
+  if (!await ensurePrintService()) return;
 
   trbxDirectPrintLoading.value = true;
   errorMessage.value = '';
@@ -714,15 +713,15 @@ const printTrbxStickersDirect58x40 = async () => {
     const bytes = [];
     for (const sticker of stickers) {
       appendBytes(bytes, await imageToTspl(sticker, {
-        labelWidth: 464,
-        labelHeight: 320,
-        widthMm: 58,
-        heightMm: 40,
+        labelWidth: 320,
+        labelHeight: 240,
+        widthMm: 40,
+        heightMm: 30,
         threshold: 190,
       }));
     }
 
-    const printResponse = await fetch(`/api/print/raw?printer=${encodeURIComponent(trbxPrinterName)}`, {
+    const printResponse = await fetch(`/api/print/raw?printer=${encodeURIComponent(labelPrinterName)}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/octet-stream',
@@ -1108,9 +1107,9 @@ onUnmounted(() => {
                 type="button"
                 :disabled="qrPrintDisabled"
                 :title="qrPrintBlockedReason || null"
-                @click="printTrbxStickersDirect58x40"
+                @click="printTrbxStickersDirect40x30"
               >
-                {{ trbxDirectPrintLoading ? 'Печатаем QR...' : 'QR коробов на Xprinter 58×40' }}
+                {{ trbxDirectPrintLoading ? 'Печатаем QR...' : 'QR коробов на Xprinter 40×30' }}
               </button>
               <button
                 type="button"
