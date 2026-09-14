@@ -17,6 +17,7 @@ const LABEL_PRINTER_NAME = process.env.LABEL_PRINTER_NAME || 'Xprinter_XP_DT426B
 const TRBX_PRINTER_NAME = process.env.TRBX_PRINTER_NAME || 'Xprinter_TRBX_58x40';
 
 const app = express();
+const lastPrintJobs = [];
 
 const runCommand = (command, args = []) => new Promise(resolve => {
     const child = spawn(command, args, {
@@ -111,6 +112,12 @@ app.get('/api/print/status', async (req, res) => {
     });
 });
 
+app.get('/api/print/last-jobs', (req, res) => {
+    return res.json({
+        jobs: lastPrintJobs,
+    });
+});
+
 app.post('/api/print/raw', async (req, res) => {
     const printer = String(req.query.printer || LABEL_PRINTER_NAME).trim();
     const allowedPrinters = new Set([LABEL_PRINTER_NAME, TRBX_PRINTER_NAME]);
@@ -134,17 +141,21 @@ app.post('/api/print/raw', async (req, res) => {
         return res.status(500).json({error: error.message});
     }
 
-    const bitmaps = bitmapDiagnostics(req.body);
+    const bitmaps = bitmapDiagnostics(req.body).map((bitmap, index) => ({
+        index: index + 1,
+        bytes: bitmap.bytes,
+        hash: bitmap.hash,
+    }));
     if (bitmaps.length > 0) {
-        console.log('raw print', {
+        const diagnostics = {
+            at: new Date().toISOString(),
             printer,
             bytes: req.body.length,
-            bitmaps: bitmaps.map((bitmap, index) => ({
-                index: index + 1,
-                bytes: bitmap.bytes,
-                hash: bitmap.hash,
-            })),
-        });
+            bitmaps,
+        };
+        lastPrintJobs.unshift(diagnostics);
+        lastPrintJobs.splice(10);
+        console.log('raw print', diagnostics);
     }
 
     const lp = spawn('/usr/bin/lp', ['-d', printer, '-o', 'raw', spoolPath], {
@@ -173,6 +184,7 @@ app.post('/api/print/raw', async (req, res) => {
             ok: true,
             printer,
             bytes: req.body.length,
+            bitmaps,
             output: stdout.trim(),
         });
     });

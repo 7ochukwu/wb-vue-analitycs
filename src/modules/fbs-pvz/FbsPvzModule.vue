@@ -692,6 +692,10 @@ const postRawPrint = async (payload, printerName) => {
   if (!printResponse.ok) {
     throw new Error(result?.error || 'Локальная печать не выполнена');
   }
+
+  if (result?.bitmaps?.length) {
+    console.table(result.bitmaps);
+  }
 };
 
 const printOrderStickersDirect = async () => {
