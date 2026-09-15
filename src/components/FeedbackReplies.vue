@@ -180,9 +180,7 @@ const sendAll = async () => {
     const sentIds = new Set(
       resultItems.filter(item => item.status === 'sent').map(item => item.feedback_id)
     );
-    feedbacks.value = feedbacks.value.map(fb =>
-      sentIds.has(fb.feedback_id) ? { ...fb, status: 'sent' } : fb
-    );
+    feedbacks.value = feedbacks.value.filter(fb => !sentIds.has(fb.feedback_id));
 
     const sent = response?.data?.sent || 0;
     const failed = response?.data?.failed || 0;
