@@ -306,6 +306,7 @@ onMounted(load);
   display: flex;
   flex-direction: column;
   gap: 12px;
+  max-width: 600px;
 }
 
 .feedback-card {
