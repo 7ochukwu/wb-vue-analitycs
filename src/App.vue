@@ -66,6 +66,7 @@
           <button @click="handleFlowClick">Флоу</button>
           <button @click="handleAvitoClick">Авито</button>
           <button @click="handleFbsClick">FBS ПВЗ</button>
+          <button @click="handleFeedbackClick">Отзывы</button>
         </div>
       </div>
       <div class="bots-section left-side-widgets">
@@ -94,6 +95,7 @@
         :products="products"
         @product-updated="handleProductUpdated"
       />
+      <FeedbackReplies v-else-if="showFeedbackReplies" />
       <div v-else-if="showCharts" class="prod-charts-wrapper">
         <h2 class="title-charts-container">
           Остатки
@@ -313,6 +315,7 @@ import AnalyticsDrawer from './components/AnalyticsDrawer.vue';
 import SeasonalityReport from './components/SeasonalityReport.vue';
 import FlowReport from './components/FlowReport.vue';
 import AvitoImpressionsChart from './components/AvitoImpressionsChart.vue';
+import FeedbackReplies from './components/FeedbackReplies.vue';
 import AuthScreen from './components/AuthScreen.vue';
 import '@vuepic/vue-datepicker/dist/main.css';
 import {subMonths, startOfDay, endOfDay,} from 'date-fns';
@@ -328,6 +331,7 @@ const showSeasonalityReport = ref(false);
 const showFlowReport = ref(false);
 const showAvitoAnalytics = ref(false);
 const showFbsCabinet = ref(false);
+const showFeedbackReplies = ref(false);
 const FbsPvzModule = defineAsyncComponent(() => import('./modules/fbs-pvz'));
 const selectedProductId = ref(51); // Изначальное значение ProductID
 const selectedProductIdWarehouses = ref(46);
@@ -388,6 +392,7 @@ const currentView = computed(() => {
   if (showFlowReport.value) return 'flow';
   if (showAvitoAnalytics.value) return 'avito';
   if (showFbsCabinet.value) return 'fbs';
+  if (showFeedbackReplies.value) return 'feedback-replies';
   return showCharts.value ? 'product' : 'warehouse';
 });
 const calendarModel = computed({
@@ -522,6 +527,7 @@ const applyViewSelection = (saved) => {
   if (!saved || typeof saved !== 'object') return;
 
   const nextView = saved.view;
+  showFeedbackReplies.value = false;
   if (nextView === 'seasonality') {
     showSeasonalityReport.value = true;
     showAnalytics.value = false;
@@ -555,6 +561,14 @@ const applyViewSelection = (saved) => {
     showFlowReport.value = false;
     showAvitoAnalytics.value = false;
     showFbsCabinet.value = true;
+  } else if (nextView === 'feedback-replies') {
+    showSeasonalityReport.value = false;
+    showAnalytics.value = false;
+    showCharts.value = false;
+    showFlowReport.value = false;
+    showAvitoAnalytics.value = false;
+    showFbsCabinet.value = false;
+    showFeedbackReplies.value = true;
   } else if (nextView === 'warehouse') {
     showSeasonalityReport.value = false;
     showAnalytics.value = false;
@@ -887,6 +901,7 @@ const handleProductClick = (productId, productName) => {
   showFlowReport.value = false;
   showAvitoAnalytics.value = false;
   showFbsCabinet.value = false;
+  showFeedbackReplies.value = false;
 };
 
 const toggleWarehouse = (productId, productName) => {
@@ -900,6 +915,7 @@ const toggleWarehouse = (productId, productName) => {
   showFlowReport.value = false;
   showAvitoAnalytics.value = false;
   showFbsCabinet.value = false;
+  showFeedbackReplies.value = false;
 };
 
 const handleSalesClick = () => {
@@ -909,6 +925,7 @@ const handleSalesClick = () => {
   showFlowReport.value = false;
   showAvitoAnalytics.value = false;
   showFbsCabinet.value = false;
+  showFeedbackReplies.value = false;
 };
 
 const chartsDrawerRow = computed(() => {
@@ -937,6 +954,7 @@ const handleSeasonalityClick = () => {
   showFlowReport.value = false;
   showAvitoAnalytics.value = false;
   showFbsCabinet.value = false;
+  showFeedbackReplies.value = false;
 };
 
 const handleFlowClick = () => {
@@ -946,6 +964,7 @@ const handleFlowClick = () => {
   showSeasonalityReport.value = false;
   showAvitoAnalytics.value = false;
   showFbsCabinet.value = false;
+  showFeedbackReplies.value = false;
 };
 
 const handleAvitoClick = () => {
@@ -955,10 +974,22 @@ const handleAvitoClick = () => {
   showCharts.value = false;
   showSeasonalityReport.value = false;
   showFbsCabinet.value = false;
+  showFeedbackReplies.value = false;
 };
 
 const handleFbsClick = () => {
   showFbsCabinet.value = true;
+  showFlowReport.value = false;
+  showAvitoAnalytics.value = false;
+  showAnalytics.value = false;
+  showCharts.value = false;
+  showSeasonalityReport.value = false;
+  showFeedbackReplies.value = false;
+};
+
+const handleFeedbackClick = () => {
+  showFeedbackReplies.value = true;
+  showFbsCabinet.value = false;
   showFlowReport.value = false;
   showAvitoAnalytics.value = false;
   showAnalytics.value = false;
@@ -1062,5 +1093,5 @@ ensureDefaultSalesDateRange();
 
 watch([selectedProductId, selectedTitle, chartStartDate, chartEndDate, aggregationMode, seasonalityHorizon], saveSelection);
 watch([salesStartDate, salesEndDate], saveAnalyticsSelection);
-watch([showCharts, showAnalytics, showSeasonalityReport, showFlowReport, showAvitoAnalytics, showFbsCabinet, selectedProductIdWarehouses, selectedWarehouseTitle], saveViewSelection);
+watch([showCharts, showAnalytics, showSeasonalityReport, showFlowReport, showAvitoAnalytics, showFbsCabinet, showFeedbackReplies, selectedProductIdWarehouses, selectedWarehouseTitle], saveViewSelection);
 </script>
