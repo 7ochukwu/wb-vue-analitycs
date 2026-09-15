@@ -3,7 +3,12 @@
     <div class="feedback-header">
       <div>
         <h2 class="title-charts-container">Отзывы</h2>
-        <p class="feedback-subtitle">Актуальные отзывы с текстом без ответа</p>
+        <p class="feedback-subtitle">
+          Актуальные отзывы с текстом без ответа
+          <span v-if="totalUnanswered !== null" class="feedback-total">
+            Неотвеченных: {{ totalUnanswered }}
+          </span>
+        </p>
       </div>
       <div class="feedback-actions">
         <button
@@ -85,6 +90,7 @@ const sending = ref(false);
 const regeneratingId = ref('');
 const error = ref('');
 const notice = ref('');
+const totalUnanswered = ref(null);
 
 const pendingCount = computed(() =>
   feedbacks.value.filter(fb => String(fb.draft_answer || '').trim() !== '' && fb.status !== 'sent').length
@@ -102,6 +108,9 @@ const load = async () => {
       ...item,
       draft_answer: item.draft_answer || ''
     }));
+    totalUnanswered.value = Number.isFinite(Number(response?.data?.total_unanswered))
+      ? Number(response.data.total_unanswered)
+      : null;
   } catch (err) {
     error.value = errorMessage(err, 'Не удалось загрузить отзывы');
   } finally {
@@ -240,6 +249,17 @@ onMounted(load);
   margin: 4px 0 0;
   font-size: 12px;
   color: #5a5a5a;
+}
+
+.feedback-total {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 2px 8px;
+  border-radius: 10px;
+  background: #eef3fb;
+  color: #094684;
+  font-size: 11px;
+  font-weight: 600;
 }
 
 .feedback-actions {
