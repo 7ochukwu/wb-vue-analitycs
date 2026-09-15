@@ -48,8 +48,9 @@
           </div>
         </div>
 
-        <div class="feedback-review">
+        <div v-if="fb.review_text || fb.review_pros || fb.review_cons || fb.review_bables" class="feedback-review">
           <p v-if="fb.review_text" class="feedback-review-text">{{ fb.review_text }}</p>
+          <p v-if="fb.review_bables" class="feedback-review-line"><b>Метки:</b> {{ fb.review_bables }}</p>
           <p v-if="fb.review_pros" class="feedback-review-line"><b>Плюсы:</b> {{ fb.review_pros }}</p>
           <p v-if="fb.review_cons" class="feedback-review-line"><b>Минусы:</b> {{ fb.review_cons }}</p>
         </div>
