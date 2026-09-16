@@ -1,4 +1,5 @@
 import express from 'express';
+import cors from 'cors';
 import axios from 'axios';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -89,6 +90,25 @@ const bitmapDiagnostics = (buffer) => {
     return result;
 };
 
+const allowedOrigins = (process.env.CORS_ALLOWED_ORIGINS
+    || 'https://rest.well-good.ru,https://local.well-good.ru,https://wb.well-good.ru')
+    .split(',')
+    .map(origin => origin.trim())
+    .filter(Boolean);
+
+app.use(cors({
+    origin(origin, callback) {
+        if (!origin) return callback(null, true);
+        if (allowedOrigins.includes(origin)) return callback(null, true);
+        if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) return callback(null, true);
+
+        return callback(null, false);
+    },
+    methods: ['GET', 'POST', 'OPTIONS'],
+    allowedHeaders: ['Content-Type'],
+    maxAge: 86400,
+}));
+
 app.use(express.static(publicPath));
 app.use(express.json());
 app.use('/api/print/raw', express.raw({
@@ -96,8 +116,6 @@ app.use('/api/print/raw', express.raw({
     limit: '50mb',
 }));
 
-
-//app.use(cors()); // Разрешить все запросы CORS
 
 app.get('/api/print/status', async (req, res) => {
     const labelPrinter = await getPrinterStatus(LABEL_PRINTER_NAME);
