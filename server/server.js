@@ -19,13 +19,18 @@ const TRBX_PRINTER_NAME = process.env.TRBX_PRINTER_NAME || 'Xprinter_TRBX_58x40'
 
 const app = express();
 const lastPrintJobs = [];
+let restartPending = false;
+
+const allowedPrinterNames = () => new Set([LABEL_PRINTER_NAME, TRBX_PRINTER_NAME]);
 
 const runCommand = (command, args = []) => new Promise(resolve => {
     const child = spawn(command, args, {
         stdio: ['ignore', 'pipe', 'pipe'],
+        env: {...process.env, LC_ALL: 'C', LANG: 'C'},
     });
     let stdout = '';
     let stderr = '';
+    const timer = setTimeout(() => child.kill('SIGKILL'), 5000);
 
     child.stdout.on('data', chunk => {
         stdout += chunk.toString();
@@ -34,9 +39,11 @@ const runCommand = (command, args = []) => new Promise(resolve => {
         stderr += chunk.toString();
     });
     child.on('error', error => {
+        clearTimeout(timer);
         resolve({ok: false, stdout, stderr: error.message});
     });
     child.on('close', code => {
+        clearTimeout(timer);
         resolve({ok: code === 0, stdout: stdout.trim(), stderr: stderr.trim(), code});
     });
 });
@@ -44,10 +51,14 @@ const runCommand = (command, args = []) => new Promise(resolve => {
 const getPrinterStatus = async (printer) => {
     const state = await runCommand('/usr/bin/lpstat', ['-p', printer]);
     const queue = await runCommand('/usr/bin/lpstat', ['-o', printer]);
+    const status = !state.ok ? 'unavailable'
+        : /\bdisabled\b/i.test(state.stdout) ? 'paused'
+        : /\bnow printing\b/i.test(state.stdout) ? 'printing' : 'ready';
 
     return {
         name: printer,
         available: state.ok,
+        status,
         state: state.stdout || state.stderr,
         queue: queue.ok ? queue.stdout : '',
     };
@@ -96,13 +107,12 @@ const allowedOrigins = (process.env.CORS_ALLOWED_ORIGINS
     .map(origin => origin.trim())
     .filter(Boolean);
 
+const isAllowedOrigin = origin => !origin || allowedOrigins.includes(origin)
+    || /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
+
 app.use(cors({
     origin(origin, callback) {
-        if (!origin) return callback(null, true);
-        if (allowedOrigins.includes(origin)) return callback(null, true);
-        if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) return callback(null, true);
-
-        return callback(null, false);
+        return callback(null, isAllowedOrigin(origin));
     },
     methods: ['GET', 'POST', 'OPTIONS'],
     allowedHeaders: ['Content-Type'],
@@ -123,10 +133,94 @@ app.get('/api/print/status', async (req, res) => {
 
     return res.json({
         ok: labelPrinter.available,
+        service: {processId: process.pid},
         printers: {
             label: labelPrinter,
             trbx: trbxPrinter,
         },
+    });
+});
+
+app.post('/api/print/restart', async (req, res) => {
+    if (!isAllowedOrigin(req.get('Origin'))) {
+        return res.status(403).json({error: 'Доступ к управлению печатью запрещён'});
+    }
+    if (restartPending) {
+        return res.status(409).json({error: 'Сервис печати уже перезапускается'});
+    }
+    if (process.platform !== 'darwin' || typeof process.getuid !== 'function') {
+        return res.status(501).json({error: 'Перезапуск настроен только для локального сервиса macOS'});
+    }
+
+    restartPending = true;
+    const service = `gui/${process.getuid()}/ru.well-good.wb-print-service`;
+    const registered = await runCommand('/bin/launchctl', ['print', service]);
+    if (!registered.ok) {
+        restartPending = false;
+        return res.status(503).json({error: 'Сервис печати не зарегистрирован в автозапуске ПК'});
+    }
+
+    const results = await Promise.all([...allowedPrinterNames()].map(async printer => {
+        const enabled = await runCommand('/usr/sbin/cupsenable', [printer]);
+        const accepting = await runCommand('/usr/sbin/cupsaccept', [printer]);
+        return {printer, enabled, accepting};
+    }));
+    const failed = results.filter(result => !result.enabled.ok || !result.accepting.ok);
+    if (failed.length) {
+        restartPending = false;
+        return res.status(500).json({
+            error: `Не удалось возобновить очереди: ${failed.map(result => result.printer).join(', ')}`,
+            details: failed,
+        });
+    }
+
+    res.once('finish', () => {
+        setTimeout(() => {
+            const child = spawn('/bin/launchctl', ['kickstart', '-k', service], {detached: true, stdio: 'ignore'});
+            child.on('error', error => {
+                restartPending = false;
+                console.error('Не удалось перезапустить сервис печати:', error.message);
+            });
+            child.on('close', code => {
+                if (code !== 0) restartPending = false;
+            });
+            child.unref();
+        }, 300);
+    });
+    return res.json({ok: true, previousProcessId: process.pid});
+});
+
+app.post('/api/print/queue/clear', async (req, res) => {
+    if (!isAllowedOrigin(req.get('Origin'))) {
+        return res.status(403).json({error: 'Доступ к управлению печатью запрещён'});
+    }
+    const printer = String(req.query.printer || req.body?.printer || LABEL_PRINTER_NAME).trim();
+    const allowedPrinters = allowedPrinterNames();
+
+    if (!allowedPrinters.has(printer)) {
+        return res.status(400).json({error: 'Недопустимый принтер'});
+    }
+
+    const before = await getPrinterStatus(printer);
+    const cleared = await runCommand('/usr/bin/cancel', ['-a', printer]);
+    const after = await getPrinterStatus(printer);
+
+    if (!cleared.ok) {
+        return res.status(500).json({
+            error: cleared.stderr || cleared.stdout || 'Не удалось очистить очередь печати',
+            printer,
+            before,
+            after,
+        });
+    }
+
+    lastPrintJobs.length = 0;
+
+    return res.json({
+        ok: true,
+        printer,
+        before,
+        after,
     });
 });
 
@@ -220,7 +314,7 @@ const waitForQueueDrain = async (printer, timeoutMs = 20000) => {
 app.post('/api/print/raw', async (req, res) => {
     const printer = String(req.query.printer || LABEL_PRINTER_NAME).trim();
     const waitForPrint = req.query.wait === '1' || req.query.wait === 'true';
-    const allowedPrinters = new Set([LABEL_PRINTER_NAME, TRBX_PRINTER_NAME]);
+    const allowedPrinters = allowedPrinterNames();
 
     if (!allowedPrinters.has(printer)) {
         return res.status(400).json({error: 'Недопустимый принтер'});
