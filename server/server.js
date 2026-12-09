@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import { rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import net from 'node:net';
 import { fileURLToPath } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -48,9 +49,51 @@ const runCommand = (command, args = []) => new Promise(resolve => {
     });
 });
 
+const getDeviceUri = async (printer) => {
+    const result = await runCommand('/usr/bin/lpstat', ['-v', printer]);
+    if (!result.ok) return '';
+    const match = result.stdout.match(/device for .*?:\s*(\S+)/);
+    return match ? match[1] : '';
+};
+
+const isTcpReachable = (host, port, timeoutMs = 1000) => new Promise(resolve => {
+    let socket;
+    let settled = false;
+    const finish = value => {
+        if (settled) return;
+        settled = true;
+        socket?.destroy();
+        resolve(value);
+    };
+
+    try {
+        socket = net.createConnection({host, port});
+    } catch (error) {
+        return resolve(false);
+    }
+
+    socket.setTimeout(timeoutMs);
+    socket.once('connect', () => finish(true));
+    socket.once('timeout', () => finish(false));
+    socket.once('error', () => finish(false));
+});
+
+const checkPrinterReachable = async (printer) => {
+    const uri = await getDeviceUri(printer);
+    if (!uri) return {reachable: false, uri};
+
+    const match = uri.match(/^(?:socket|ipp):\/\/([^/:]+)(?::(\d+))?/i);
+    if (!match) return {reachable: true, uri};
+
+    const host = match[1];
+    const port = Number(match[2] || (/^ipp:/i.test(uri) ? 631 : 9100));
+    return {reachable: await isTcpReachable(host, port), uri};
+};
+
 const getPrinterStatus = async (printer) => {
     const state = await runCommand('/usr/bin/lpstat', ['-p', printer]);
     const queue = await runCommand('/usr/bin/lpstat', ['-o', printer]);
+    const reach = await checkPrinterReachable(printer);
     const status = !state.ok ? 'unavailable'
         : /\bdisabled\b/i.test(state.stdout) ? 'paused'
         : /\bnow printing\b/i.test(state.stdout) ? 'printing' : 'ready';
@@ -58,6 +101,8 @@ const getPrinterStatus = async (printer) => {
     return {
         name: printer,
         available: state.ok,
+        reachable: reach.reachable,
+        device: reach.uri,
         status,
         state: state.stdout || state.stderr,
         queue: queue.ok ? queue.stdout : '',
@@ -322,6 +367,16 @@ app.post('/api/print/raw', async (req, res) => {
 
     if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
         return res.status(400).json({error: 'Пустые данные печати'});
+    }
+
+    const reach = await checkPrinterReachable(printer);
+    if (!reach.reachable) {
+        return res.status(503).json({
+            error: 'Принтер недоступен по сети. Задание можно отправить через роутер.',
+            unreachable: true,
+            printer,
+            device: reach.uri,
+        });
     }
 
     const spoolPath = path.join(
